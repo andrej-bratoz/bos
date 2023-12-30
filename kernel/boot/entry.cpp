@@ -1,0 +1,97 @@
+// Limine boot protocol glue: requests + the ELF entry point (see linker.ld ENTRY).
+// Translates Limine's responses into a kernel::BootInfo and calls kernel_main.
+#include <stdint.h>
+#include <stddef.h>
+#include "boot/limine.h"
+#include "boot/BootInfo.h"
+
+namespace {
+
+__attribute__((used, section(".limine_requests")))
+volatile uint64_t limine_base_revision[] = LIMINE_BASE_REVISION(6);
+
+__attribute__((used, section(".limine_requests")))
+volatile limine_framebuffer_request framebuffer_request = {
+    .id = LIMINE_FRAMEBUFFER_REQUEST_ID,
+    .revision = 0,
+    .response = NULL
+};
+
+__attribute__((used, section(".limine_requests")))
+volatile limine_memmap_request memmap_request = {
+    .id = LIMINE_MEMMAP_REQUEST_ID,
+    .revision = 0,
+    .response = NULL
+};
+
+__attribute__((used, section(".limine_requests")))
+volatile limine_hhdm_request hhdm_request = {
+    .id = LIMINE_HHDM_REQUEST_ID,
+    .revision = 0,
+    .response = NULL
+};
+
+__attribute__((used, section(".limine_requests_start")))
+volatile uint64_t limine_requests_start_marker[] = LIMINE_REQUESTS_START_MARKER;
+
+__attribute__((used, section(".limine_requests_end")))
+volatile uint64_t limine_requests_end_marker[] = LIMINE_REQUESTS_END_MARKER;
+
+[[noreturn]] void hcf() {
+    for (;;) __asm__ volatile ("cli; hlt");
+}
+
+kernel::MemType translate(uint64_t limine_type) {
+    using kernel::MemType;
+    switch (limine_type) {
+    case LIMINE_MEMMAP_USABLE:                 return MemType::Usable;
+    case LIMINE_MEMMAP_ACPI_RECLAIMABLE:       return MemType::AcpiReclaimable;
+    case LIMINE_MEMMAP_ACPI_NVS:               return MemType::AcpiNvs;
+    case LIMINE_MEMMAP_BAD_MEMORY:             return MemType::Bad;
+    case LIMINE_MEMMAP_BOOTLOADER_RECLAIMABLE: return MemType::BootloaderReclaimable;
+    case LIMINE_MEMMAP_EXECUTABLE_AND_MODULES: return MemType::KernelAndModules;
+    case LIMINE_MEMMAP_FRAMEBUFFER:            return MemType::Framebuffer;
+    default:                                   return MemType::Reserved;
+    }
+}
+
+// Global constructors (C++ objects with non-trivial ctors at namespace scope).
+extern "C" void (*__init_array_start[])();
+extern "C" void (*__init_array_end[])();
+
+kernel::BootInfo g_boot;   // in .bss, outlives bootloader-reclaimable memory
+
+} // namespace
+
+extern "C" [[noreturn]] void kernel_main_bootstrap() {
+    if (!LIMINE_BASE_REVISION_SUPPORTED(limine_base_revision))
+        hcf();
+    if (framebuffer_request.response == NULL ||
+        framebuffer_request.response->framebuffer_count < 1)
+        hcf();
+    if (memmap_request.response == NULL || hhdm_request.response == NULL)
+        hcf();
+
+    for (auto ctor = __init_array_start; ctor != __init_array_end; ++ctor)
+        (*ctor)();
+
+    limine_framebuffer* fb = framebuffer_request.response->framebuffers[0];
+    g_boot.fb_address = fb->address;
+    g_boot.fb_width   = fb->width;
+    g_boot.fb_height  = fb->height;
+    g_boot.fb_pitch   = fb->pitch;
+    g_boot.fb_bpp     = fb->bpp;
+
+    g_boot.hhdm_offset = hhdm_request.response->offset;
+
+    limine_memmap_response* mm = memmap_request.response;
+    size_t n = 0;
+    for (uint64_t i = 0; i < mm->entry_count && n < kernel::BootInfo::kMaxRegions; i++) {
+        limine_memmap_entry* e = mm->entries[i];
+        g_boot.regions[n++] = { e->base, e->length, translate(e->type) };
+    }
+    g_boot.region_count = n;
+
+    kernel_main(g_boot);
+    hcf();
+}
