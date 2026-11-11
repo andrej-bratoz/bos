@@ -1,1 +1,1 @@
-# QuasarOS Readme
+# BinkOS Readme
