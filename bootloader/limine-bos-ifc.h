@@ -25,7 +25,7 @@ static void hcf(void) {
 }
 
 
-void kernel_main( struct limine_framebuffer *fb);
+void kernel_main(void *fb, int width, int height, int stride, int bpp);
 void kernel_main_bootstrap(void) {
     if (LIMINE_BASE_REVISION_SUPPORTED(limine_base_revision) == false)
         hcf();
@@ -35,6 +35,6 @@ void kernel_main_bootstrap(void) {
         hcf();
 
     struct limine_framebuffer *fb = framebuffer_request.response->framebuffers[0];
-    kernel_main(fb);
+    kernel_main(fb->address, fb->width, fb->height, fb->pitch, fb->bpp);
     hcf();
 }
