@@ -19,18 +19,26 @@ chdir "$BUILD_DIR"
 # 1. Build the 'limine' host tool (only needed once)
 # make -C limine
 
-# 2. Compile and link the kernel
-gcc -c "$ROOT_DIR/kernel/main.c" -o "$BUILD_DIR/main.o"                 \
-    -std=gnu11 -ffreestanding -fno-stack-protector -fno-stack-check     \
-    -fno-PIC -fno-PIE -m64 -march=x86-64 -mno-80387 -mno-mmx            \
-    -mno-sse -mno-sse2 -mno-red-zone -mcmodel=kernel -O2 -g -Wall
+# 2. Compile and link the kernel + drivers
+CFLAGS="-std=gnu11 -ffreestanding -fno-stack-protector -fno-stack-check \
+  -fno-PIC -fno-PIE -m64 -march=x86-64 -mno-80387 -mno-mmx \
+  -mno-sse -mno-sse2 -mno-red-zone -mcmodel=kernel -O2 -g -Wall -Wextra"
 
-gcc -c "$ROOT_DIR/drivers/screen.c" -o "$BUILD_DIR/screen.o"                 \
-    -std=gnu11 -ffreestanding -fno-stack-protector -fno-stack-check     \
-    -fno-PIC -fno-PIE -m64 -march=x86-64 -mno-80387 -mno-mmx            \
-    -mno-sse -mno-sse2 -mno-red-zone -mcmodel=kernel -O2 -g -Wall
+mkdir -p _build
+OBJS=""
+for f in $ROOT_DIR/kernel/*.c; do
+    o="_build/$(basename "${f%.c}").o"
+    gcc $CFLAGS -c "$f" -o "$o"
+    OBJS="$OBJS $o"
+done
+for f in $ROOT_DIR/drivers/*.c; do
+    o="_build/$(basename "${f%.c}").o"
+    gcc $CFLAGS -c "$f" -o "$o"
+    OBJS="$OBJS $o"
+done
 
-ld -m elf_x86_64 -nostdlib -static -z max-page-size=0x1000 -T "$ROOT_DIR/linker.ld" "$BUILD_DIR/main.o" "$BUILD_DIR/screen.o" -o "$BUILD_DIR/kernel"
+
+ld -m elf_x86_64 -nostdlib -static -z max-page-size=0x1000 -T "$ROOT_DIR/linker.ld" $OBJS -o "$BUILD_DIR/kernel"
 
 # 3. Lay out the ISO filesystem
 rm -rf "$BUILD_DIR_ISO_ROOT"
@@ -44,6 +52,6 @@ xorriso -as mkisofs -R -r -J -b boot/limine/limine-bios-cd.bin      \
     -no-emul-boot -boot-load-size 4 -boot-info-table -hfsplus       \
     -apm-block-size 2048 --efi-boot boot/limine/limine-uefi-cd.bin  \
     -efi-boot-part --efi-boot-image --protective-msdos-label        \
-    $ISO_ROOT -o bos.iso
+    $ISO_ROOT -o binkOS.iso
 
-"$LIMINE_ROOT_DIR/limine" bios-install bos.iso
+"$LIMINE_ROOT_DIR/limine" bios-install binkOS.iso
