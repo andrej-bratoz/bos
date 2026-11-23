@@ -1,4 +1,4 @@
-#include "screen.h"
+#include "dScreen.h"
 
 BOS_DRIVER_CREATE_DISPATCH(Screen);
 

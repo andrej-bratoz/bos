@@ -2,7 +2,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <stdbool.h>
-#include "../lib/bos_defines.h"
+#include "../../lib/bos_defines.h"
 
 #define SCREEN_COLOR_XRGB(r,g,b)    (0 << 24 | r << 16 | g << 8 | b)
 #define SCREEN_COLOR_WHITE          SCREEN_COLOR_XRGB(0xFF,0xFF,0xFF)

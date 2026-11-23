@@ -6,7 +6,6 @@ BUILD_DIR="$ROOT_DIR/_build"
 ISO_ROOT="iso_root"
 BUILD_DIR_ISO_ROOT="$ROOT_DIR/_build/iso_root"
 LIMINE_ROOT_DIR="$ROOT_DIR/bootloader/limine"
-
 BOOT_DIR="$BUILD_DIR_ISO_ROOT/boot"
 
 rm -rf "$BUILD_DIR"
@@ -20,8 +19,8 @@ chdir "$BUILD_DIR"
 # make -C limine
 
 # 2. Compile and link the kernel + drivers
-CFLAGS="-std=gnu11 -ffreestanding -fno-stack-protector -fno-stack-check \
-  -fno-PIC -fno-PIE -m64 -march=x86-64 -mno-80387 -mno-mmx \
+CFLAGS="-std=gnu11 -ffreestanding -fno-stack-protector -fno-stack-check     \
+  -fno-PIC -fno-PIE -m64 -march=x86-64 -mno-80387 -mno-mmx                  \
   -mno-sse -mno-sse2 -mno-red-zone -mcmodel=kernel -O2 -g -Wall -Wextra"
 
 mkdir -p _build
@@ -31,13 +30,11 @@ for f in $ROOT_DIR/kernel/*.c; do
     gcc $CFLAGS -c "$f" -o "$o"
     OBJS="$OBJS $o"
 done
-for f in $ROOT_DIR/drivers/*.c; do
+for f in $ROOT_DIR/kernel/drivers/*.c; do
     o="_build/$(basename "${f%.c}").o"
     gcc $CFLAGS -c "$f" -o "$o"
     OBJS="$OBJS $o"
 done
-
-
 ld -m elf_x86_64 -nostdlib -static -z max-page-size=0x1000 -T "$ROOT_DIR/linker.ld" $OBJS -o "$BUILD_DIR/kernel"
 
 # 3. Lay out the ISO filesystem
@@ -55,3 +52,4 @@ xorriso -as mkisofs -R -r -J -b boot/limine/limine-bios-cd.bin      \
     $ISO_ROOT -o binkOS.iso
 
 "$LIMINE_ROOT_DIR/limine" bios-install binkOS.iso
+qemu-system-x86_64 -M q35 -m 512M -cdrom "$BUILD_DIR/binkOS.iso" -serial stdio

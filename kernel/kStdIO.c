@@ -14,7 +14,7 @@ static void print_unsigned(uint64_t v, unsigned base) {
         kSerialPutc(buf[i]);
 }
 
-void kprintf(const char *fmt, ...) {
+void kprintf_serial(const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
 
@@ -73,13 +73,5 @@ void kprintf(const char *fmt, ...) {
         }
     }
 
-    va_end(ap);
-}
-
-void kprintln(const char *fmt, ...) {
-    va_list ap;
-    va_start(ap, fmt);
-    kprintf(fmt, ap);
-    kprintf("%s", "\n");
     va_end(ap);
 }
