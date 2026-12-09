@@ -1,0 +1,41 @@
+#pragma once
+#include <stdint.h>
+#include <stddef.h>
+
+// Everything the kernel needs from the bootloader, in our own types.
+// Only boot/entry.cpp knows about Limine.
+namespace kernel {
+    enum class MemType : uint32_t {
+        Usable,
+        Reserved,
+        AcpiReclaimable,
+        AcpiNvs,
+        Bad,
+        BootloaderReclaimable,  // usable once we stop relying on Limine's data (stack, page tables)
+        KernelAndModules,
+        Framebuffer,
+    };
+
+    struct MemRegion {
+        uint64_t base;      // physical
+        uint64_t length;
+        MemType  type;
+    };
+
+    struct BootInfo {
+        // framebuffer
+        void*    fb_address;
+        uint64_t fb_width;
+        uint64_t fb_height;
+        uint64_t fb_pitch;
+        uint16_t fb_bpp;
+
+        // physical memory
+        uint64_t  hhdm_offset;      // virt = phys + hhdm_offset
+        static constexpr size_t kMaxRegions = 128;
+        MemRegion regions[kMaxRegions];
+        size_t    region_count;
+    };
+}
+
+void kernel_main(const kernel::BootInfo& boot);
