@@ -27,8 +27,19 @@ namespace kernel {
         void*    fb_address;
         uint64_t fb_width;
         uint64_t fb_height;
-        uint64_t fb_pitch;
+        uint64_t fb_pitch;          // bytes per row
         uint16_t fb_bpp;
+        uint8_t  fb_red_size,   fb_red_shift;
+        uint8_t  fb_green_size, fb_green_shift;
+        uint8_t  fb_blue_size,  fb_blue_shift;
+
+        // where Limine loaded the kernel image
+        uint64_t kernel_phys_base;
+        uint64_t kernel_virt_base;  // = 0xffffffff80000000 (see linker.ld)
+
+        // the disk image (Limine module), null if there is none
+        void*       disk_image;
+        uint64_t    disk_size;
 
         // physical memory
         uint64_t  hhdm_offset;      // virt = phys + hhdm_offset

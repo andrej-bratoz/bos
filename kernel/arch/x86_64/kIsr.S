@@ -40,6 +40,8 @@ isr_common:
     cld
     call isr_dispatch
 
+.global isr_return           # also where new user threads start (kSwitch.S)
+isr_return:
     popq %r15
     popq %r14
     popq %r13

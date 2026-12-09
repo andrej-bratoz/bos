@@ -5,8 +5,6 @@
 #include "boot/limine.h"
 #include "boot/BootInfo.h"
 
-namespace {
-
 __attribute__((used, section(".limine_requests")))
 volatile uint64_t limine_base_revision[] = LIMINE_BASE_REVISION(6);
 
@@ -29,6 +27,22 @@ volatile limine_hhdm_request hhdm_request = {
     .id = LIMINE_HHDM_REQUEST_ID,
     .revision = 0,
     .response = NULL
+};
+
+__attribute__((used, section(".limine_requests")))
+volatile limine_executable_address_request kernel_address_request = {
+    .id = LIMINE_EXECUTABLE_ADDRESS_REQUEST_ID,
+    .revision = 0,
+    .response = NULL
+};
+
+__attribute__((used, section(".limine_requests")))
+volatile limine_module_request module_request = {
+    .id = LIMINE_MODULE_REQUEST_ID,
+    .revision = 0,
+    .response = NULL,
+    .internal_module_count = 0,
+    .internal_modules = NULL
 };
 
 __attribute__((used, section(".limine_requests_start")))
@@ -61,15 +75,14 @@ extern "C" void (*__init_array_end[])();
 
 kernel::BootInfo g_boot;   // in .bss, outlives bootloader-reclaimable memory
 
-} // namespace
-
 extern "C" [[noreturn]] void kernel_main_bootstrap() {
     if (!LIMINE_BASE_REVISION_SUPPORTED(limine_base_revision))
         hcf();
     if (framebuffer_request.response == NULL ||
         framebuffer_request.response->framebuffer_count < 1)
         hcf();
-    if (memmap_request.response == NULL || hhdm_request.response == NULL)
+    if (memmap_request.response == NULL || hhdm_request.response == NULL ||
+        kernel_address_request.response == NULL)
         hcf();
 
     for (auto ctor = __init_array_start; ctor != __init_array_end; ++ctor)
@@ -81,8 +94,24 @@ extern "C" [[noreturn]] void kernel_main_bootstrap() {
     g_boot.fb_height  = fb->height;
     g_boot.fb_pitch   = fb->pitch;
     g_boot.fb_bpp     = fb->bpp;
+    g_boot.fb_red_size    = fb->red_mask_size;
+    g_boot.fb_red_shift   = fb->red_mask_shift;
+    g_boot.fb_green_size  = fb->green_mask_size;
+    g_boot.fb_green_shift = fb->green_mask_shift;
+    g_boot.fb_blue_size   = fb->blue_mask_size;
+    g_boot.fb_blue_shift  = fb->blue_mask_shift;
+
+    g_boot.kernel_phys_base = kernel_address_request.response->physical_base;
+    g_boot.kernel_virt_base = kernel_address_request.response->virtual_base;
 
     g_boot.hhdm_offset = hhdm_request.response->offset;
+
+    // Optional: the only module in limine.conf is the disk image.
+    if (module_request.response != NULL && module_request.response->module_count > 0) {
+        limine_file* disk = module_request.response->modules[0];
+        g_boot.disk_image = disk->address;
+        g_boot.disk_size  = disk->size;
+    }
 
     limine_memmap_response* mm = memmap_request.response;
     size_t n = 0;

@@ -2,6 +2,12 @@
 #define KERNEL_MODE_DEBUG
 
 namespace kernel {
+    // Prints to serial and, once it exists, to the screen. For panics only.
+    struct PanicPrinter {
+        __attribute__((format(printf, 2, 3)))
+        void print(const char* fmt, ...);
+    };
+
     __attribute__((noreturn, format(printf, 1, 2)))
     void kPanic(const char* fmt, ...);
 }

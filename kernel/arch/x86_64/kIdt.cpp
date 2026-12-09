@@ -1,7 +1,7 @@
 #include "arch/x86_64/kIdt.h"
 #include "arch/x86_64/kGdt.h"
 #include "core/kPanic.h"
-#include "lib/kStdIO.h"
+#include "proc/kProcess.h"
 
 extern "C" const uint64_t isr_stub_table[256];
 
@@ -46,12 +46,20 @@ namespace {
         e.reserved    = 0;
     }
 
+    bool from_user(const kernel::arch::InterruptFrame* f) { return (f->cs & 3) == 3; }
+
+    // An exception that is the running program's own fault: end the program,
+    // not the kernel. NMI, double fault and machine check are never its fault.
+    bool caused_by_user(const kernel::arch::InterruptFrame* f) {
+        return from_user(f) && f->vector < 32 && f->vector != 2 && f->vector != 8 && f->vector != 18;
+    }
+
     [[noreturn]] void dump_and_panic(kernel::arch::InterruptFrame* f) {
         uint64_t cr2, cr3;
         __asm__ volatile ("mov %%cr2, %0" : "=r"(cr2));
         __asm__ volatile ("mov %%cr3, %0" : "=r"(cr3));
 
-        kernel::debug::SerialPrinter p;
+        kernel::PanicPrinter p;
         const char* name = f->vector < 32 ? kExceptionNames[f->vector] : "Unhandled interrupt";
         p.print("\n* KERNEL PANIC! *\nCPU exception %lu: %s (error code 0x%lx)\n",
                 f->vector, name, f->error_code);
@@ -75,9 +83,13 @@ namespace {
 extern "C" void isr_dispatch(kernel::arch::InterruptFrame* frame) {
     if (auto h = g_handlers[frame->vector]) {
         h(frame);
-        return;
+    } else if (caused_by_user(frame)) {
+        kernel::proc::on_fault(frame, kExceptionNames[frame->vector]);
+    } else {
+        dump_and_panic(frame);
     }
-    dump_and_panic(frame);
+    if (from_user(frame))
+        kernel::proc::before_return_to_user();
 }
 
 namespace kernel::arch {
