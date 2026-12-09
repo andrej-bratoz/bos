@@ -81,6 +81,12 @@ extern "C" [[noreturn]] void kernel_main_bootstrap() {
     g_boot.fb_height  = fb->height;
     g_boot.fb_pitch   = fb->pitch;
     g_boot.fb_bpp     = fb->bpp;
+    g_boot.fb_red_size    = fb->red_mask_size;
+    g_boot.fb_red_shift   = fb->red_mask_shift;
+    g_boot.fb_green_size  = fb->green_mask_size;
+    g_boot.fb_green_shift = fb->green_mask_shift;
+    g_boot.fb_blue_size   = fb->blue_mask_size;
+    g_boot.fb_blue_shift  = fb->blue_mask_shift;
 
     g_boot.hhdm_offset = hhdm_request.response->offset;
 

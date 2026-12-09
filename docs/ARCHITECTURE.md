@@ -53,7 +53,8 @@ bos/
 │   ├── proc/      (future)  process struct, ELF loader, enter/leave ring 3, scheduler
 │   ├── syscall/   (future)  syscall table + handlers (numbers come from include/bos)
 │   ├── console/   (future)  text console on the framebuffer (the "DOS" screen)
-│   ├── gfx/       (future)  Surface type, clipping, drawing into surfaces
+│   ├── gfx/                 Color, Rect, Surface/Bitmap, Graphics (drawing + text), fonts/
+│   │                        (moves to common/ once userland needs the same drawing code)
 │   └── gui/       (future)  window manager: windows, z-order, decorations, focus,
 │                            message queues, compositing to the framebuffer
 ├── user/          (future)  ring 3, never includes anything from kernel/
@@ -62,6 +63,7 @@ bos/
 │   ├── libgui/              CreateWindow / GetMessage / Invalidate / drawing helpers
 │   ├── shell/               the COMMAND.COM equivalent (console, later also in a window)
 │   └── apps/<name>/         one folder per program
+├── tools/                   host-side helpers (e.g. psf2cpp.py: console font -> C++ table)
 └── docs/
 ```
 
@@ -162,7 +164,9 @@ Each step should boot and show something before you move on.
 
 **Phase 4: GUI**
 
-11. `gfx`: surfaces, fill/rect/line/blit, 8x16 bitmap font; double buffering.
+11. ✅ `gfx`: surfaces, lines/rects/circles/ellipses/triangles, gradients, bevels,
+    blit, 8x16 Terminus font, off-screen `Bitmap` for double buffering.
+    (Done early. It doesn't depend on phases 2-3.)
 12. PS/2 mouse driver + cursor.
 13. `gui`: windows, z-order, decorations, drag, focus, compositing of dirty areas.
 14. GUI syscalls + per-process message queues + shared client surfaces; `user/libgui`.
