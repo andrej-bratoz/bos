@@ -6,6 +6,9 @@ and a FAT filesystem. Typing `win` starts a **minimal windowing system**, about
 Unlike DOS, every program runs in **ring 3** behind a system-call boundary. The
 directory layout is meant to keep that boundary clean from the start.
 
+For explanations of the code that already exists (and what to read about
+it), see [LEARNING.md](LEARNING.md).
+
 ## Layers
 
 ```
