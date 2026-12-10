@@ -14,6 +14,11 @@ Each chapter has:
 This file is the textbook for what has already been built. Add to it as you go.
 Writing an explanation down is the best test of whether you understand it.
 
+**Coming from Windows application development?** Read
+[chapter 13](#13-windows--binkos-a-rosetta-stone) first. It maps the Win32
+concepts you know (`VirtualAlloc`, access violations, `GetMessage`, IRQLs) to
+the mechanisms underneath them, and to where they live in BinkOS.
+
 ---
 
 ## Contents
@@ -31,7 +36,8 @@ Writing an explanation down is the best test of whether you understand it.
 10. [Debugging toolkit](#10-debugging-toolkit)
 11. [Hardware interrupts: the 8259 PIC](#11-hardware-interrupts-the-8259-pic)
 12. [Paging: our own page tables](#12-paging-our-own-page-tables)
-13. [General reading list](#13-general-reading-list)
+13. [Windows ↔ BinkOS: a Rosetta stone](#13-windows--binkos-a-rosetta-stone)
+14. [General reading list](#14-general-reading-list)
 
 ---
 
@@ -795,6 +801,18 @@ Each of these should end in a page fault panic. Read the error code bits
 | `*(volatile int*)nullptr;` | error `0x0` (not present), `CR2=0`: lower half is empty |
 | `static uint8_t c[16] = {0xC3}; ((void(*)())c)();` | error `0x11` (present + instruction fetch): NX |
 
+**Watch a mapping being built.** `paging_demo()` in `kMain.cpp` prints, on
+serial, the walk for virtual `0x400000` three times (before `vmm_map`, after
+it, after `vmm_unmap`), plus one HHDM address. Things to look for:
+- `[1]` stops at `PML4[0]`: empty, nothing exists below it yet.
+- `[2]` shows the chain PML4 → PDPT → PD → PT → page. The three tables in between were created by `walk()`, using three fresh pages from the PMM.
+- An entry like `0000000000071003` is *address of the next table* (`0x71000`) + *flags* (`0x003` = Present + Writable). The PT entry starts with `8...`, which is bit 63: No-Execute.
+- In `[3]` the upper entries end in `023` instead of `003`. Bit `0x20` is the **Accessed** bit, and nobody in our code set it. **The CPU did**, while walking these tables in hardware for the `*ptr = 0x1234` write.
+- `[3]` also shows that unmapping only clears the last slot; the tables stay.
+- `[4]` ends at the PD with `HUGE`: a 2 MiB page, so there's no PT level at all.
+
+You can call `mm::vmm_debug_walk(address)` on any address: a kernel function (`(uint64_t)&kernel_main`), a heap pointer, the framebuffer, the Local APIC page.
+
 More:
 - QEMU monitor: `info mem` lists every mapping as `start-end size flags`, where the flags are `u`ser / `r`ead / `w`rite (NX isn't shown). You should see the kernel at `ffffffff80000000` as `-r-` (`.text` + `.rodata` merge into one range, since only NX tells them apart), then `.data`/`.bss` as `-rw`, the HHDM ranges, and the Local APIC page at `ffff8000fee00000`. `info tlb` shows the same page by page with all flags; careful, an `X` there means *no*-execute.
 - Map a fresh frame into the lower half (`vmm_map(0x400000, pmm_alloc_page(), 4096, kMapWrite)`), write to it, check `vmm_translate`, `vmm_unmap` it, and write again. The last write should fault.
@@ -814,7 +832,79 @@ interrupts reach the CPU, then the PIT timer, the keyboard and the text console.
 
 ---
 
-## 13. General reading list
+## 13. Windows ↔ BinkOS: a Rosetta stone
+
+If you've written Win32 code (`user32`, `shell32`, COM), you've used every
+mechanism in this document, from the *outside*. Windows hides them behind
+APIs; BinkOS builds them from the inside. This chapter connects the two.
+"(planned)" marks things BinkOS doesn't have yet.
+
+### Memory
+
+| Windows | Underneath / in BinkOS |
+|---|---|
+| `VirtualAlloc(MEM_RESERVE)` | Only bookkeeping: "this address range is taken". No page table entries yet. (BinkOS doesn't track reservations yet.) |
+| `VirtualAlloc(MEM_COMMIT)` + first touch | Windows maps lazily: the first access **page faults**, the kernel grabs a zeroed frame, maps it, and retries the instruction ("demand paging"). BinkOS maps eagerly: `pmm_alloc_page` + `vmm_map` right away. |
+| `PAGE_READONLY`, `PAGE_READWRITE`, `PAGE_EXECUTE_READ` | The Writable and No-Execute bits in the last page table entry (chapter 12). `VirtualProtect` = rewrite those bits + `invlpg`. |
+| Access violation `0xC0000005`, `__try/__except` | Hardware: page fault, exception 14 (chapter 5). The kernel's handler decides that the access is invalid and turns it into a *structured exception* delivered to the thread. BinkOS just panics. |
+| Each process has its own address space | Each process gets its own PML4; switching processes writes `CR3` (planned). |
+| User space = lower half, kernel = upper half (`0xFFFF8...`) | Exactly the same split (chapter 3). |
+| `HeapAlloc` / CRT `malloc` | A free-list allocator on top of pages, like `kmalloc` (chapter 7). |
+| Kernel pools (`ExAllocatePool`, NonPagedPool) | `kmalloc`. BinkOS never swaps memory to disk, so everything is "non-paged". |
+| WinDbg `!pte addr`, `!vtop` | `vmm_debug_walk(addr)`: the same 4-level walk. |
+| Bugcheck `PAGE_FAULT_IN_NONPAGED_AREA` (0x50) | Our page fault panic with its register dump. |
+
+### Interrupts and the CPU
+
+| Windows | Underneath / in BinkOS |
+|---|---|
+| Blue screen / `KeBugCheckEx` | `kPanic` and the exception dump (chapters 5, 8) |
+| HAL (`hal.dll`) | `kernel/arch/x86_64/`: the CPU and chipset specific part |
+| Interrupt Service Routine (ISR) | A handler registered with `idt_set_handler` |
+| DPC (Deferred Procedure Call) | The "keep handlers tiny" rule: the IRQ handler only queues work, and the rest runs later outside interrupt context (chapter 11; planned with the keyboard) |
+| IRQL `PASSIVE_LEVEL` | Normal kernel code, interrupts on (`sti`) |
+| IRQL `DISPATCH_LEVEL` | Scheduler switching disabled (planned) |
+| IRQL `DIRQL` / `HIGH_LEVEL` | Inside an interrupt handler: the interrupt gate cleared `IF`, so no other interrupt can come in |
+| Bugcheck `IRQL_NOT_LESS_OR_EQUAL` (0xA) | Touching something you mustn't at that level. The BinkOS version is calling `kmalloc` from an IRQ handler (chapter 7). |
+
+### Processes, system calls, GUI
+
+| Windows | Underneath / in BinkOS |
+|---|---|
+| `ntdll.dll` `Nt*` functions | Small stubs that load a number into `rax` and execute `syscall`. BinkOS: `int 0x80` stubs in `user/libc` (planned). |
+| `HANDLE` | An index into the process's table of kernel objects (planned) |
+| PE executable (`.exe`) | ELF executable, loaded by the kernel's ELF loader (planned) |
+| `win32k.sys` | `kernel/gui`: windows, z-order, input routing, drawing (planned; see ARCHITECTURE.md) |
+| `GetMessage` / `DispatchMessage` | `gui_get_message()`: blocks until the kernel puts a message in the process's queue (planned) |
+| What happens under `GetMessage` when a key is pressed | keyboard → PIC/APIC → IDT → keyboard IRQ handler → queue → scheduler wakes the waiting thread → `gui_get_message` returns. That's roadmap phases 1–4, bottom to top. |
+| `explorer.exe` (desktop + taskbar) | `desktop.exe`: an ordinary process owning the desktop window (planned) |
+| `csrss.exe` / `smss.exe` / `wininit.exe` | `init`: the first user process, which starts the rest (planned) |
+
+### The five mechanisms
+
+x86 manuals are thousands of pages, but an OS only needs five mechanisms.
+Every OS on every CPU has them; only the bit layouts differ:
+
+1. **Privilege levels**: kernel vs. user (rings 0 and 3; chapter 4)
+2. **Interrupts**: how the CPU is pulled into the kernel (chapters 5, 11)
+3. **Paging**: whose memory is where, with which rules (chapter 12)
+4. **Device I/O**: port I/O (`inb`/`outb`) and memory-mapped I/O (chapters 11, 12)
+5. **System calls**: how user code asks the kernel for something (planned)
+
+Understand *what* each one is for. The bit layouts are reference material;
+nobody memorises them.
+
+### Further reading
+- **Windows Internals, 7th edition** (Yosifovich, Ionescu, Russinovich, Solomon), Part 1 and Part 2. The same mechanisms explained from the Windows side.
+  - Part 1, *Memory management*: reserve/commit, demand paging, PTEs, the page fault handler
+  - Part 1, *Processes and jobs*, *Threads*
+  - Part 2, *System mechanisms*: trap dispatching, interrupts, IRQLs, DPCs, system calls
+  - Reading the Windows chapter right after building the BinkOS version works very well.
+- *Windows Kernel Programming* (Pavel Yosifovich): writing drivers. A gentler, hands-on view of IRQLs, pools and DPCs.
+
+---
+
+## 14. General reading list
 
 The main references, roughly in order of usefulness for this project:
 
@@ -826,3 +916,4 @@ The main references, roughly in order of usefulness for this project:
 6. **AMD64 Architecture Programmer's Manual, Vol. 2**, the same material, often explained more clearly.
 7. **Limine `PROTOCOL.md`**: our bootloader's interface.
 8. **System V AMD64 ABI**: calling convention, which registers are saved by whom, stack alignment.
+9. **Windows Internals, 7th edition**: if you know Windows from the application side, the best bridge to the kernel side (chapter 13).

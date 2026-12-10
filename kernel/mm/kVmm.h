@@ -35,4 +35,8 @@ namespace kernel::mm {
     void* vmm_map_mmio(uint64_t phys, uint64_t size);
 
     uint64_t vmm_kernel_root();     // physical address of the PML4 (what CR3 holds)
+
+    // Debug: do the same 4-level walk the CPU does for `virt`, printing every
+    // step on serial (table, slot index, slot contents). Changes nothing.
+    void vmm_debug_walk(uint64_t virt);
 }

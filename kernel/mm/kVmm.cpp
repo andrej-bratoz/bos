@@ -161,6 +161,46 @@ namespace kernel::mm {
 
     uint64_t vmm_kernel_root() { return g_root; }
 
+    void vmm_debug_walk(uint64_t virt) {
+        debug::SerialPrinter p;
+        static const char* const kNames[5] = { "", "PT  ", "PD  ", "PDPT", "PML4" };
+
+        p.print("walk %016lx: indices PML4 %u, PDPT %u, PD %u, PT %u, offset 0x%lx\n", virt,
+                table_index(virt, 4), table_index(virt, 3), table_index(virt, 2),
+                table_index(virt, 1), virt & 0xFFF);
+        p.print("  CR3 -> PML4 table at phys %lx\n", g_root);
+
+        uint64_t table_phys = g_root;
+        for (int level = 4; level >= 1; level--) {
+            unsigned index = table_index(virt, level);
+            uint64_t entry = table_at(table_phys)[index];
+            p.print("  %s[%3u] = %016lx ", kNames[level], index, entry);
+
+            if (!(entry & kPtePresent)) {
+                p.print("empty -> NOT MAPPED (the CPU would page fault here)\n");
+                return;
+            }
+            p.print("%s%s%s%s%s",
+                    (entry & kPteWritable)     ? "W " : "",
+                    (entry & kPteUser)         ? "U " : "",
+                    (entry & kPteNoExecute)    ? "NX " : "",
+                    (entry & kPteCacheDisable) ? "UC " : "",
+                    (entry & kPteHuge)         ? "HUGE " : "");
+
+            uint64_t next = entry & kPteAddressMask;
+            if (level == 1 || (entry & kPteHuge)) {
+                uint64_t page_size = 1ull << (12 + 9 * (level - 1));
+                uint64_t page = next & ~(page_size - 1);
+                p.print("-> %s page at phys %lx\n", page_size == kPageSize4K ? "4 KiB" :
+                        page_size == kPageSize2M ? "2 MiB" : "1 GiB", page);
+                p.print("  => virt %lx is phys %lx\n", virt, page + (virt & (page_size - 1)));
+                return;
+            }
+            p.print("-> %s table at phys %lx\n", kNames[level - 1], next);
+            table_phys = next;
+        }
+    }
+
     void vmm_init(const BootInfo& boot) {
         debug::SerialPrinter p;
 

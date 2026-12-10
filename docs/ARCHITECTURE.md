@@ -90,6 +90,11 @@ bos/
    Anything that draws goes through `gfx`, and only `gui` (or `console` in text
    mode) writes to the real framebuffer.
 
+7. **C first.** Every public user-space API (syscalls, `libc`, `libgui`, shell
+   interfaces) must be usable from plain C, because early on (and in any
+   self-hosted toolchain) only a C compiler may be available. C++ is a
+   convenience layer on top, never a requirement. See "User-space API design".
+
 ## GUI design (1% of Win95)
 
 **Where the window manager lives: in the kernel** (`kernel/gui`), the way NT
@@ -126,6 +131,66 @@ int main() {
     }
 }
 ```
+
+## User-space API design: C first, interfaces on top
+
+Three layers, each usable from C, each built on the one below:
+
+```
+ 3. Interfaces (COM-style)   IWindow, IShellFolder, ...   QueryInterface for contracts
+ 2. Flat C libraries         libc, libgui: gui_create_window(), gui_get_message(), ...
+ 1. System calls             numbers + registers + handles + plain structs (include/bos/)
+ ──────────────────────────── kernel boundary ─────────────────────────────────────────
+```
+
+**1. System calls: flat, forever.** The kernel validates every argument from
+an untrusted caller, so the boundary stays as simple as possible: integers,
+handles, and pointers to plain C structs. No vtables, no callbacks across the
+boundary. (Same as Windows: `ntdll` is flat, and COM lives in user mode.)
+
+**2. Flat C libraries.** Thin wrappers over the syscalls. A C program can do
+everything with these alone. The app skeleton above is written at this level.
+
+**3. Interfaces: COM-style contracts, defined in C.** Objects are reached
+through interfaces. You ask an object whether it supports a contract
+(`QueryInterface`) instead of the API growing `FooEx2` functions. Each
+interface is defined **C-first**, the way MIDL-generated COM headers work: a
+struct whose first member points to a table of function pointers, each taking
+the object as its first parameter.
+
+```c
+/* include/bos/unknown.h (sketch) */
+typedef uint64_t bos_iid;                      /* interface id: 64-bit constant, not a GUID */
+
+typedef struct IUnknown IUnknown;
+typedef struct IUnknownVtbl {
+    int32_t  (*QueryInterface)(IUnknown* self, bos_iid iid, void** out);
+    uint32_t (*AddRef)(IUnknown* self);
+    uint32_t (*Release)(IUnknown* self);
+} IUnknownVtbl;
+struct IUnknown { const IUnknownVtbl* vtbl; };
+
+/* C:   win->vtbl->SetTitle(win, "Hello");
+   C++: win->SetTitle("Hello");   (wrapper with identical layout) */
+```
+
+C++ code can implement and use the same interfaces as pure abstract classes,
+because GCC's vtable layout (Itanium C++ ABI) matches the C struct exactly,
+**if** these rules hold:
+- single inheritance only (`IWindow2 : IWindow : IUnknown`), every method pure virtual;
+- **no virtual destructors** in interfaces (Itanium puts two hidden destructor slots in the vtable, which breaks the C layout); lifetime goes through `Release()`;
+- the object is always the first parameter in C; there are no overloads, default arguments or exceptions in interfaces;
+- fixed-size types only (`int32_t`, `uint64_t`, ...), no `bool`, `enum` or `long` in signatures.
+
+Deliberately left out of COM: the registry, apartments/threading models,
+128-bit GUIDs (a 64-bit id is enough), and out-of-process marshalling (only
+if the shell ever needs to call objects in another process). C++ users get a
+`ComPtr<T>`-style smart pointer to make `AddRef`/`Release` automatic.
+
+**Where this applies:** user-space libraries and the shell. Inside the kernel
+the same pattern *may* be used for drivers (`IBlockDevice`, ...), but plain
+abstract C++ classes are enough there, since the kernel is always built with
+the C++ compiler.
 
 ## Memory map (planned)
 

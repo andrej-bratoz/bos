@@ -101,6 +101,37 @@ namespace {
         screen.blit(back.surface(), 0, 0);
     }
 
+    // Shows how a mapping is built, by walking the page tables for one address
+    // before and after mapping it. Output goes to serial.
+    // See docs/LEARNING.md, chapter 12.
+    void paging_demo() {
+        debug::SerialPrinter p;
+        const uint64_t virt = 0x400000;    // a lower-half address, where user programs will live
+
+        p.print("\n--- paging demo: map virtual %lx to a fresh page --------------\n", virt);
+        p.print("[1] before mapping: nothing below the PML4 exists for this address\n");
+        mm::vmm_debug_walk(virt);
+
+        uint64_t frame = mm::pmm_alloc_page();
+        p.print("[2] vmm_map(%lx -> phys %lx): creates PDPT, PD and PT, fills the PT slot\n", virt, frame);
+        mm::vmm_map(virt, frame, 4096, mm::kMapWrite);
+        mm::vmm_debug_walk(virt);
+
+        volatile uint64_t* ptr = (volatile uint64_t*)virt;
+        *ptr = 0x1234;
+        p.print("    wrote 0x1234 to virt %lx, read back %lx; via the HHDM alias: %lx\n",
+                virt, *ptr, *(volatile uint64_t*)mm::phys_to_virt(frame));
+
+        p.print("[3] vmm_unmap: only the PT slot is cleared, the tables stay\n");
+        mm::vmm_unmap(virt, 4096);
+        mm::vmm_debug_walk(virt);
+        mm::pmm_free_page(frame);
+
+        p.print("[4] for comparison, an HHDM address: the walk stops at the PD (2 MiB page)\n");
+        mm::vmm_debug_walk((uint64_t)mm::phys_to_virt(0x200000));
+        p.print("--- end of paging demo -------------------------------------------\n\n");
+    }
+
     void heap_self_test() {
         debug::SerialPrinter p;
         auto before = mm::heap_stats();
@@ -174,6 +205,8 @@ void kernel_main(const kernel::BootInfo& boot) {
                 apic_phys, lapic[0x20 / 4] >> 24, lapic[0x30 / 4] & 0xFF, lvt0,
                 (lvt0 & (1u << 16)) ? "masked" : "unmasked");
     }
+
+    paging_demo();
 
     mm::heap_init();
     heap_self_test();
