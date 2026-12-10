@@ -229,6 +229,18 @@ void kernel_main(const kernel::BootInfo& boot) {
     p.print("Free memory: %lu MiB\n", mm::pmm_free_page_count() * mm::kPageSize / (1024 * 1024));
     p.print("Boot complete, idling.\n");
 
+
+    kstd::string s("hello world");
+    s.append("!");
+    s.append(s);
+    s.append("!");
+    s += "kjd";
+
+    p.print("std=%s, len=%d\n", s.c_str(), s.length());
+
+    s = kstd::string("Hello ") + "world!";
+    p.print("std=%s, len=%d\n", s.c_str(), s.length());
+
     // Idle loop: hlt sleeps until the next interrupt, handles it, then sleeps again.
     for (;;)
         __asm__ volatile ("hlt");
