@@ -3,7 +3,10 @@
 #include "boot/BootInfo.h"
 #include "arch/x86_64/kGdt.h"
 #include "arch/x86_64/kIdt.h"
+#include "arch/x86_64/kPic.h"
 #include "mm/kPmm.h"
+#include "mm/kVmm.h"
+#include "arch/x86_64/kCpu.h"
 #include "mm/kHeap.h"
 #include "mm/kMemory.h"
 #include "lib/kStdIO.h"
@@ -36,7 +39,7 @@ namespace {
         g.clear(colors::Desktop);
 
         // window frame + title bar
-        Rect win = { 120, 80, 560, 400 };
+        Rect win = { 120, 80, 560, 500 };
         g.fill_rect(win, colors::Face);
         g.draw_bevel(win, true);
         Rect title = { win.x + 3, win.y + 3, win.w - 6, 20 };
@@ -150,7 +153,28 @@ void kernel_main(const kernel::BootInfo& boot) {
     p.print("IDT: loaded\n");
     __asm__ volatile ("int3");
 
+    arch::pic_init();
+    p.print("PIC: IRQs remapped to vectors %u-%u, mask %04x\n",
+            arch::kPicVectorBase, arch::kPicVectorBase + 15, arch::pic_get_mask());
+
+    // From here on hardware interrupts may arrive (none yet: all IRQs are masked).
+    __asm__ volatile ("sti");
+    p.print("CPU: interrupts enabled\n");
+
     mm::pmm_init(boot);
+    mm::vmm_init(boot);
+
+    // Paging test: device registers (MMIO) are now reachable. The Local APIC
+    // sits between the PIC and the CPU; LVT0 is the input the PIC is wired to.
+    {
+        uint64_t apic_phys = arch::rdmsr(arch::kMsrApicBase) & 0x000FFFFFFFFFF000ull;
+        volatile uint32_t* lapic = (volatile uint32_t*)mm::vmm_map_mmio(apic_phys, 4096);
+        uint32_t lvt0 = lapic[0x350 / 4];
+        p.print("Local APIC: phys %lx, id %u, version %x, LVT0 %08x (%s)\n",
+                apic_phys, lapic[0x20 / 4] >> 24, lapic[0x30 / 4] & 0xFF, lvt0,
+                (lvt0 & (1u << 16)) ? "masked" : "unmasked");
+    }
+
     mm::heap_init();
     heap_self_test();
 
@@ -170,5 +194,9 @@ void kernel_main(const kernel::BootInfo& boot) {
     p.print("Graphics: demo drawn\n");
 
     p.print("Free memory: %lu MiB\n", mm::pmm_free_page_count() * mm::kPageSize / (1024 * 1024));
-    p.print("Boot complete, halting.\n");
+    p.print("Boot complete, idling.\n");
+
+    // Idle loop: hlt sleeps until the next interrupt, handles it, then sleeps again.
+    for (;;)
+        __asm__ volatile ("hlt");
 }

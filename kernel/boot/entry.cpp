@@ -31,6 +31,13 @@ volatile limine_hhdm_request hhdm_request = {
     .response = NULL
 };
 
+__attribute__((used, section(".limine_requests")))
+volatile limine_executable_address_request kernel_address_request = {
+    .id = LIMINE_EXECUTABLE_ADDRESS_REQUEST_ID,
+    .revision = 0,
+    .response = NULL
+};
+
 __attribute__((used, section(".limine_requests_start")))
 volatile uint64_t limine_requests_start_marker[] = LIMINE_REQUESTS_START_MARKER;
 
@@ -69,7 +76,8 @@ extern "C" [[noreturn]] void kernel_main_bootstrap() {
     if (framebuffer_request.response == NULL ||
         framebuffer_request.response->framebuffer_count < 1)
         hcf();
-    if (memmap_request.response == NULL || hhdm_request.response == NULL)
+    if (memmap_request.response == NULL || hhdm_request.response == NULL ||
+        kernel_address_request.response == NULL)
         hcf();
 
     for (auto ctor = __init_array_start; ctor != __init_array_end; ++ctor)
@@ -87,6 +95,9 @@ extern "C" [[noreturn]] void kernel_main_bootstrap() {
     g_boot.fb_green_shift = fb->green_mask_shift;
     g_boot.fb_blue_size   = fb->blue_mask_size;
     g_boot.fb_blue_shift  = fb->blue_mask_shift;
+
+    g_boot.kernel_phys_base = kernel_address_request.response->physical_base;
+    g_boot.kernel_virt_base = kernel_address_request.response->virtual_base;
 
     g_boot.hhdm_offset = hhdm_request.response->offset;
 

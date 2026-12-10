@@ -29,8 +29,9 @@ Writing an explanation down is the best test of whether you understand it.
 8. [Panics, printf and two classic C bugs](#8-panics-printf-and-two-classic-c-bugs)
 9. [Graphics: framebuffer, surfaces and drawing algorithms](#9-graphics-framebuffer-surfaces-and-drawing-algorithms)
 10. [Debugging toolkit](#10-debugging-toolkit)
-11. [What's next: paging](#11-whats-next-paging)
-12. [General reading list](#12-general-reading-list)
+11. [Hardware interrupts: the 8259 PIC](#11-hardware-interrupts-the-8259-pic)
+12. [Paging: our own page tables](#12-paging-our-own-page-tables)
+13. [General reading list](#13-general-reading-list)
 
 ---
 
@@ -143,7 +144,7 @@ via UEFI directly), only `entry.cpp` changes.
 ## 3. Virtual memory in five minutes
 
 You need a basic picture of this before the next chapters. The full topic is
-the next roadmap step (chapter 11).
+chapter 12.
 
 ### Concepts
 
@@ -588,26 +589,232 @@ running what you think you're running.**
 
 ---
 
-## 11. What's next: paging
+## 11. Hardware interrupts: the 8259 PIC
 
-The next roadmap step is our **own page tables**. Read these before we start:
+### Concepts
 
-- How x86_64 4-level paging works: PML4 → PDPT → PD → PT → 4 KiB page, and how
-  a 48-bit virtual address is split into 4 × 9-bit indices + a 12-bit offset.
-- Page table entry flags: Present, Writable, **User** (what makes ring 3
-  possible), No-Execute, cache control (needed later for device memory).
-- `CR3` (points to the top table) and the TLB (the CPU's cache of
-  translations; `invlpg` evicts one entry).
+Exceptions come from the CPU itself. **Hardware interrupts (IRQs)** come from
+devices: the timer, the keyboard, later the mouse and the disk. A device can't
+talk to the CPU directly; an **interrupt controller** sits in between:
 
-Reading:
-- Philipp Oppermann: **"Introduction to Paging"** and **"Paging Implementation"**
-- OSTEP: **"Paging: Faster Translations (TLBs)"**, **"Paging: Smaller Tables"**
-- OSDev wiki: **"Paging"**, **"Page Tables"**
-- Intel SDM Vol. 3A: chapter **"Paging"**, section on 4-level paging
+```
+ timer    ── IRQ 0 ─┐
+ keyboard ── IRQ 1 ─┤   ┌────────────┐            ┌────────────┐          ┌─────┐
+ ...                ├──▶│ 8259 PIC   │── INTR ───▶│ Local APIC │─────────▶│ CPU │ → IDT vector 32+n
+ mouse    ── IRQ 12─┤   │ (2 chips)  │            │  LINT0     │          └─────┘
+ disk     ── IRQ 14─┘   └────────────┘            └────────────┘
+                              ▲  EOI ("done") from the handler
+```
+
+**The 8259 PIC** is two chips from 1976 that are still emulated in every PC:
+a *master* (IRQ 0–7) and a *slave* (IRQ 8–15), chained through master IRQ 2.
+You program them with `outb` on ports `0x20/0x21` (master) and `0xA0/0xA1`
+(slave).
+
+**Remapping.** At power-on the master delivers IRQ 0–7 as vectors 8–15. In
+real mode that was fine, but in protected and long mode, vectors 0–31 are CPU
+exceptions. So the first timer tick would look like a *double fault*. The
+initialisation sequence (four "ICW" commands) moves the IRQs to vectors
+32–47:
+1. **ICW1**: "start initialising, ICW4 will follow"
+2. **ICW2**: the vector offset (32 for the master, 40 for the slave). *This is the remap.*
+3. **ICW3**: how the chips are chained (master: bit mask "slave on line 2"; slave: number "I'm on line 2")
+4. **ICW4**: 8086 mode
+
+Old chips need a short pause between commands. `io_wait()` writes to the unused
+port `0x80`, which takes about 1 µs.
+
+**Masking.** Each chip has an 8-bit mask register; bit n set = IRQ n is
+ignored. We mask everything at init, and each driver unmasks its own IRQ once
+its handler is installed. Unmasking a slave IRQ must also unmask IRQ 2, the
+line the slave's signal travels through.
+
+**EOI (End Of Interrupt).** The PIC won't deliver an IRQ again (or any
+lower-priority one) until the handler sends `0x20` to the command port. Slave
+IRQs need an EOI to *both* chips. Forgetting EOI is the classic bug: exactly
+one keypress works, then nothing.
+
+**`sti` / `cli` and `hlt`.** The `IF` flag in `RFLAGS` decides whether the CPU
+accepts hardware interrupts at all. `sti` sets it, `cli` clears it. We only run
+`sti` once the IDT is loaded and the PIC is remapped and masked. After that,
+an interrupt can arrive between *any* two instructions. `hlt` sleeps until the
+next interrupt, so `for (;;) hlt;` is the idle loop of almost every kernel.
+(`cli; hlt` stops forever, because nothing can wake it.)
+
+**The Local APIC is in the way.** Modern CPUs have a *Local APIC* in each
+core, and the PIC's output reaches the CPU through the APIC's `LINT0` input,
+configured as `ExtINT` ("pass the PIC through"). We found out the hard way
+that **Limine masks LINT0** (and every I/O APIC pin), so the kernel starts
+with no hardware interrupts at all. QEMU's monitor showed it:
+```
+(qemu) info lapic
+LVT0  0x00018700 active-hi level masked  ExtINT (vec 0)
+```
+Unmasking it means writing an APIC register, and those are *memory-mapped* at
+physical `0xFEE00000`. That's device memory, not RAM, so it isn't in Limine's
+HHDM and would page fault. So receiving any hardware interrupt needs our own
+page tables first (chapter 12).
+
+**PIC vs APIC.** The APIC (Local APIC per core + I/O APIC in the chipset) is
+the modern replacement: needed for multiple cores and for PCI devices' MSI
+interrupts. It's configured through memory-mapped registers and ACPI tables.
+We start with the PIC because it's simpler, and switch later. The first step
+of that switch is masking the PIC completely.
+
+### In the code
+- `kernel/arch/x86_64/io.h`: `io_wait()`
+- `kernel/arch/x86_64/kPic.h/.cpp`: `pic_init` (the ICW sequence), `pic_mask`, `pic_unmask`, `pic_send_eoi`, `pic_get_mask`
+- `kernel/core/kMain.cpp`: `pic_init()`, `sti`, and the `hlt` idle loop at the end
+
+### Try it
+- The boot log prints `mask ffff`: all 16 IRQs masked. Unmask one and print the mask again.
+- Run QEMU with `-d int -D qemu.log`. After our `int3` (`v=03`), there should be no more interrupts. The CPU is idle with interrupts on.
+- In the QEMU monitor: `info pic` and `info lapic`. Find the masked `LVT0` yourself.
+- (After paging) unmask IRQ 0 without installing a handler. The timer tick should panic as `exception 32: Unhandled interrupt`. Vector 32 proves the remap worked; vector 8 would mean it didn't.
+
+### Further reading
+- OSDev wiki: **"8259 PIC"** (the ICW sequence, spurious IRQs), **"Interrupts"**, **"APIC"**, **"IOAPIC"**
+- Intel 8259A datasheet (search "8259A Programmable Interrupt Controller datasheet")
+- Intel SDM Vol. 3A: chapter **"Advanced Programmable Interrupt Controller (APIC)"**, section on the local vector table (LVT)
+- Limine `PROTOCOL.md`: the machine state at entry (what Limine leaves masked)
 
 ---
 
-## 12. General reading list
+## 12. Paging: our own page tables
+
+### Concepts
+
+**The walk.** On every memory access the CPU translates the virtual address
+by walking four tables. `CR3` holds the physical address of the top one. Each
+table is one 4 KiB page with 512 entries of 8 bytes. A 48-bit virtual address
+is split into four 9-bit indices (9 bits = 0..511) and a 12-bit offset into
+the final 4 KiB page:
+
+```
+ virtual address 0xffffffff80001840   (the int3 in kernel_main)
+
+  63      48 47   39 38   30 29   21 20   12 11        0
+ ┌──────────┬───────┬───────┬───────┬───────┬───────────┐
+ │ sign ext │  511  │  510  │   0   │   1   │   0x840   │
+ └──────────┴───┬───┴───┬───┴───┬───┴───┬───┴─────┬─────┘
+                │       │       │       │         │
+ CR3 ──▶ PML4[511] ─▶ PDPT[510] ─▶ PD[0] ─▶ PT[1] ─▶ frame + 0x840
+```
+Bits 48–63 must be copies of bit 47 (**canonical** addresses). That's why
+there's a huge hole between the lower half (`0x00007fff...`) and the higher
+half (`0xffff8000...`). Using an address in the hole is a #GP, not a page fault.
+
+**An entry** holds the physical address of the next table (or, at the last
+level, of the page) in bits 12–51, plus flags. See `arch/x86_64/kPaging.h`:
+- **Present**: if 0, any access is a page fault (`CR2` = the address).
+- **Writable**, **User**: the CPU **ANDs** these over all four levels. A page is
+  writable only if *every* level allows it. So intermediate entries are
+  created permissive (`Writable`, plus `User` when mapping user pages), and
+  the last level decides.
+- **No-Execute** (bit 63): the CPU **ORs** it. Any level can forbid execution.
+  It only works after setting `EFER.NXE`; without that, bit 63 is a *reserved*
+  bit and using it causes a page fault.
+- **Cache Disable / Write-Through**: for device memory (see MMIO below).
+- **Huge** (bit 7): in a PD entry it means "this entry *is* a 2 MiB page" and
+  the walk stops one level early. In a PDPT entry it means a 1 GiB page.
+
+**Huge pages pay off.** 512 MiB of RAM mapped with 4 KiB pages needs 256 page
+tables (1 MiB). With 2 MiB pages it needs one PD per GiB. Our whole setup
+takes **40 KiB** of tables. Big pages also mean fewer TLB entries. `vmm_map`
+uses a 2 MiB page whenever the virtual address, physical address and
+remaining length all line up, and falls back to 4 KiB pages otherwise.
+
+**The TLB.** Walking four tables on every access would be slow, so the CPU
+caches translations in the **TLB** (Translation Lookaside Buffer). The catch:
+when you *change* an entry, the CPU may keep using the old cached translation.
+`invlpg addr` evicts one address. Writing `CR3` flushes everything (except
+pages marked Global). Forgetting `invlpg` after an unmap gives bugs that
+appear and disappear randomly.
+
+**Switching without crashing.** Writing `CR3` changes the meaning of every
+address at once, including the address of the very next instruction and of
+the stack. It works because our new tables map the kernel image and the HHDM
+(where the stack and the page tables live) at **exactly the same virtual
+addresses** as Limine's tables did. Execution continues on the next
+instruction as if nothing happened. Forget one region (try leaving out
+`BootloaderReclaimable`, where the stack lives) and you get a fault right after
+the switch. A fault on the stack is a double fault, which IST1 lets us survive
+and print.
+
+**W^X: write xor execute.** `vmm_init` maps the kernel image section by
+section, using symbols from `linker.ld`:
+
+| Section | Permissions | Why |
+|---|---|---|
+| `.text` | read + execute | code may run but can't be modified |
+| `.rodata` | read only | constants can't be overwritten by a stray pointer |
+| `.data` / `.bss` | read + write, no execute | variables can't be run as code |
+
+No page is both writable and executable. That stops a whole class of bugs
+(and later, attacks). `CR0.WP` makes the kernel obey read-only pages too.
+Without it, ring 0 ignores the Writable bit.
+
+**The HHDM, rebuilt.** We map every RAM-like region from the memory map at
+`phys + hhdm_offset`: usable, bootloader-reclaimable, kernel, ACPI and the
+framebuffer. Reserved ranges stay unmapped. The **lower half stays completely
+empty**, so a null pointer now faults instead of quietly reading physical
+address 0.
+
+**MMIO: memory-mapped I/O.** Some devices are controlled by reading and
+writing special addresses instead of `inb`/`outb` ports. The Local APIC's
+registers are at physical `0xFEE00000`. That's not RAM: each read or write goes
+straight to the device. So:
+- it needs a mapping (`vmm_map_mmio`), and it isn't in the HHDM by default because it isn't in the memory map as RAM;
+- it must be **uncached** (`Cache Disable` + `Write-Through`), otherwise the CPU could serve a read from its cache or delay a write;
+- pointers to it must be **`volatile`**, otherwise the *compiler* could do the same.
+
+Since the page tables exist now, `kernel_main` reads the APIC's `LVT0`
+register and prints `00018700 (masked)`, the same value `info lapic`
+showed in chapter 11.
+
+**What's still missing** (on purpose, for later steps):
+- **Per-process address spaces.** Each process will get its own PML4 with its own lower half, while the upper half (kernel) is shared. A common trick is to pre-create all 256 upper-half PML4 entries once, so every address space can just copy them.
+- **Freeing page tables** when a range is unmapped.
+- **Write-combining** for the framebuffer (needs the PAT, Page Attribute Table). Today it uses the default caching, which is correct but slower on real hardware.
+- **Reclaiming** bootloader memory (Limine's old page tables, our boot stack).
+
+### In the code
+- `kernel/arch/x86_64/kPaging.h`: entry bits, `table_index()`
+- `kernel/arch/x86_64/kCpu.h`: `read_cr3`/`write_cr3`, `invlpg`, `rdmsr`/`wrmsr`, `cpuid`
+- `kernel/mm/kVmm.h/.cpp`: `walk` (the core), `vmm_map`, `vmm_unmap`, `vmm_translate`, `vmm_map_mmio`, `vmm_init` (the five numbered steps)
+- `kernel/linker.ld`: `__text_start`, `__rodata_start`, `__data_start`, ...
+- `kernel/core/kMain.cpp`: `vmm_init(boot)` and the Local APIC read
+
+### Try it
+Each of these should end in a page fault panic. Read the error code bits
+(chapter 5) and `CR2`:
+
+| Add before `heap_init()` | Expected |
+|---|---|
+| `*(volatile char*)"hello" = 1;` | error `0x3` (present + write): `.rodata` is read-only |
+| `*(volatile int*)nullptr;` | error `0x0` (not present), `CR2=0`: lower half is empty |
+| `static uint8_t c[16] = {0xC3}; ((void(*)())c)();` | error `0x11` (present + instruction fetch): NX |
+
+More:
+- QEMU monitor: `info mem` lists every mapping as `start-end size flags`, where the flags are `u`ser / `r`ead / `w`rite (NX isn't shown). You should see the kernel at `ffffffff80000000` as `-r-` (`.text` + `.rodata` merge into one range, since only NX tells them apart), then `.data`/`.bss` as `-rw`, the HHDM ranges, and the Local APIC page at `ffff8000fee00000`. `info tlb` shows the same page by page with all flags; careful, an `X` there means *no*-execute.
+- Map a fresh frame into the lower half (`vmm_map(0x400000, pmm_alloc_page(), 4096, kMapWrite)`), write to it, check `vmm_translate`, `vmm_unmap` it, and write again. The last write should fault.
+- Comment out `invlpg` in `flush()` and repeat the previous experiment. The write after unmap may now *succeed*, because the TLB still has the old translation.
+- Decode another address by hand, e.g. `0xffff800000065000` (our PML4 seen through the HHDM). Answer: indices 256, 0, 0, 101.
+
+### Further reading
+- Philipp Oppermann: **"Introduction to Paging"** and **"Paging Implementation"**
+- OSTEP: **"Paging: Introduction"**, **"Paging: Faster Translations (TLBs)"**, **"Paging: Smaller Tables"**
+- OSDev wiki: **"Paging"**, **"Page Tables"**, **"TLB"**, **"Memory Mapped I/O"**
+- Intel SDM Vol. 3A: chapter **"Paging"**, the 4-level paging section and the tables of entry formats
+- AMD64 APM Vol. 2: "Page Translation and Protection"
+
+### What's next
+Roadmap step 4, continued from chapter 11: unmask `LVT0` so the PIC's
+interrupts reach the CPU, then the PIT timer, the keyboard and the text console.
+
+---
+
+## 13. General reading list
 
 The main references, roughly in order of usefulness for this project:
 

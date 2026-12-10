@@ -147,9 +147,9 @@ Each step should boot and show something before you move on.
 **Phase 1: kernel base**
 1. ✅ GDT with kernel and user segments + TSS (`arch/x86_64/kGdt`).
 2. ✅ IDT + exception handlers that panic with a register dump (`arch/x86_64/kIdt`, `kIsr.S`).
-3. ✅ Physical frame allocator (`mm/kPmm`) and kernel heap (`mm/kHeap`, global `new`/`delete`).
-   Still open: own page tables (we still run on Limine's), reclaiming
-   bootloader-reclaimable memory.
+3. ✅ Physical frame allocator (`mm/kPmm`), own page tables (`mm/kVmm`: kernel
+   W^X, HHDM with 2 MiB pages, MMIO mapping) and kernel heap (`mm/kHeap`, global `new`/`delete`).
+   Still open: reclaiming bootloader-reclaimable memory.
 4. PIC/APIC, timer, PS/2 keyboard; `console/` text console on the framebuffer.
 
 **Phase 2: DOS with ring 3**
