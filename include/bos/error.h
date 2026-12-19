@@ -3,13 +3,18 @@
 #pragma once
 
 #define BOS_ENOENT    2     /* no such file */
+#define BOS_ESRCH     3     /* no such process or thread */
 #define BOS_EINTR     4     /* interrupted (Ctrl+C) */
 #define BOS_EIO       5     /* disk error */
 #define BOS_ENOEXEC   8     /* not a program we can run */
 #define BOS_EBADF     9     /* bad file descriptor */
+#define BOS_ECHILD   10     /* no such child process */
+#define BOS_EAGAIN   11     /* limit reached, or the value had changed already */
 #define BOS_ENOMEM   12     /* out of memory */
 #define BOS_EFAULT   14     /* pointer outside the program's memory */
+#define BOS_EBUSY    16     /* in use by another process */
 #define BOS_EISDIR   21     /* is a directory */
 #define BOS_EINVAL   22     /* invalid argument */
 #define BOS_EMFILE   24     /* too many open files */
 #define BOS_ENOSYS   38     /* no such system call */
+#define BOS_ETIMEDOUT 110   /* time ran out */

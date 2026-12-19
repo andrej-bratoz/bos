@@ -53,7 +53,7 @@ bos/
 │   │   └── timer/           PIT timer: ticks, sleep
 │   ├── mm/                  physical frame allocator, virtual memory, kernel heap
 │   ├── fs/                  block device interface, RAM disk, read-only FAT16
-│   ├── proc/                running program, ELF loader (scheduler: future)
+│   ├── proc/                processes, threads and scheduler, ELF loader
 │   ├── syscall/             syscall table + handlers (numbers come from include/bos)
 │   ├── console/             text console on the framebuffer (the "DOS" screen), built-in prompt
 │   ├── gfx/                 Color, Rect, Surface/Bitmap, Graphics (drawing + text), fonts/
@@ -107,7 +107,7 @@ the kernel later without breaking apps.
 
 **Prototype in ring 3 first.** A program can map the framebuffer
 (`map_framebuffer`), so window manager code can already be written and tested as an ordinary
-program. While only one program runs at a time, it has to draw all windows itself.
+program. Until programs can share memory, it has to draw all windows itself.
 
 **Model**
 - **Window:** id, owning process, rect, title, flags, z-order, and a
@@ -235,8 +235,10 @@ Each step should boot and show something before you move on.
 
 **Phase 3: multitasking (needed for more than one window)**
 
-9. Process table, per-process address spaces, kernel stacks, context switch.
-10. Blocking/waking (wait queues). Cooperative switching at blocking syscalls.
+9. ✅ Processes with their own address spaces, threads with their own kernel stacks,
+   preemptive round-robin scheduler (`proc/kSched`). Kernel code itself is never preempted.
+10. ✅ Blocking/waking (`sched::block`/`wake`), `spawn`/`wait`/`kill`, futexes.
+    Next: shared memory and messages between processes.
 
 **Phase 4: GUI**
 

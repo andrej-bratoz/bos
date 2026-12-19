@@ -39,7 +39,7 @@ namespace kernel::proc {
         memcpy(&h, file, sizeof(h));
         if (memcmp(h.ident, kMagic, sizeof(kMagic)) != 0 || h.type != kTypeExec ||
             h.machine != kMachineX8664 || h.ph_entry_size != sizeof(ProgramHeader) ||
-            h.program_headers > size ||
+            h.entry >= kUserImageEnd || h.program_headers > size ||
             h.ph_count * sizeof(ProgramHeader) > size - h.program_headers)
             return -BOS_ENOEXEC;
 

@@ -33,7 +33,8 @@ int main(int argc, char** argv) {
 
 `dir [folder]` and `type <file>` look at the disk. Any other word runs a program:
 `greet a b` starts `GREET.ELF` with `argv = {"greet", "a", "b"}`. A non-zero
-result is shown as `(exit code N)`. **Ctrl+C** ends a running program.
+result is shown as `(exit code N)`. **Ctrl+C** ends the running
+program and everything it started.
 
 ## What you can use
 
@@ -43,13 +44,14 @@ result is shown as `(exit code N)`. **Ctrl+C** ends a running program.
 | `stdlib.h` | `malloc` family, `exit`, `atoi`, `strtol`, `rand` |
 | `string.h`, `ctype.h`, `errno.h`, `limits.h` | the usual basics |
 | `unistd.h` | raw `read`, `write`, `open`, `close`, `sbrk` |
-| `bos.h` | `sleep_ms`, `uptime_ms`, `map_framebuffer`, `get_event` |
+| `bos.h` | `sleep_ms`, `uptime_ms`, `map_framebuffer`, `get_event`, processes, threads, mutexes |
 | `stdint.h`, `stddef.h`, `stdbool.h`, `stdarg.h` | from the compiler |
 
 C++ works without exceptions, RTTI and the standard library. Destructors of
 global objects don't run at exit. `double` and SSE work, but there's no `math.h` yet.
 
-Not there yet: writing files, `fseek`, and starting a program from a program. The stack is 256 KiB.
+Not there yet: writing files, `fseek`, and sharing memory between programs.
+Every thread has a 256 KiB stack.
 
 ## Drawing on the screen
 
@@ -90,6 +92,42 @@ All types, keys and fields are in `include/bos/event.h`.
 - The first event is usually the Enter key being released, from starting the program.
 - Ctrl+C still ends the program, so you can't use it as a shortcut yet.
 - In QEMU the pointer follows the host's exactly, without capturing the mouse.
+
+## Starting other programs
+
+```c
+char* args[] = { "hello", "one", NULL };
+int pid = spawn("hello.elf", args);         // runs at the same time as you
+int code;
+wait_process(pid, &code, -1);               // pid -1 = whichever ends first
+```
+
+- Every process has its own memory. A crash only ends that one, with code 128.
+- Call `wait_process` for everything you start, or its entry is kept until you exit.
+- When the program you started at the prompt ends, whatever it left running ends too.
+- The screen and `get_event` belong to **one** process: the first that asks. Others get
+  `EBUSY`, also when reading the keyboard, until that process ends.
+
+## Threads
+
+```c
+int worker(void* arg) { ...; return 5; }
+
+int id = thread_create(worker, arg);
+int result;
+thread_join(id, &result);
+
+mutex_t m = MUTEX_INIT;
+mutex_lock(&m);  shared++;  mutex_unlock(&m);
+```
+
+- Threads share all memory, so protect what several of them change. `malloc` and `stdio` already do.
+- `errno` is separate for every thread. Your own variables can be too: `static _Thread_local int x;`.
+- The program ends when `main` returns, even if other threads are still running.
+- At most 64 threads per process (unjoined ones count) and 64 processes.
+- `futex_wait`/`futex_wake` are there for building your own locks and queues.
+
+`user/apps/parallel` shows both.
 
 ## When it crashes
 

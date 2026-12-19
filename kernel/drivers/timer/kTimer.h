@@ -10,6 +10,7 @@ namespace kernel::timer {
     uint64_t ticks();                   // since init()
     uint64_t uptime_ms();
 
-    // Sleeps at least this long. Interrupts must be enabled.
+    // Sleeps at least this long without letting other threads run: only for
+    // startup code. Interrupts must be enabled.
     void sleep_ms(uint64_t ms);
 }

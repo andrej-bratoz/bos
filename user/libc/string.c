@@ -110,16 +110,21 @@ char* strerror(int error) {
     switch (error) {
     case 0:       return "no error";
     case ENOENT:  return "no such file";
+    case ESRCH:   return "no such process or thread";
     case EINTR:   return "interrupted";
     case EIO:     return "disk error";
     case ENOEXEC: return "not a program";
     case EBADF:   return "bad file descriptor";
+    case ECHILD:  return "no such child process";
+    case EAGAIN:  return "try again";
     case ENOMEM:  return "out of memory";
     case EFAULT:  return "bad address";
+    case EBUSY:   return "in use by another process";
     case EISDIR:  return "is a directory";
     case EINVAL:  return "invalid argument";
     case EMFILE:  return "too many open files";
     case ENOSYS:  return "no such system call";
+    case ETIMEDOUT: return "timed out";
     default:      return "unknown error";
     }
 }

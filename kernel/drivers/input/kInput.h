@@ -10,17 +10,19 @@ namespace kernel::input {
     void init(bool* keyboard, bool* mouse);
 
     bool poll(bos_event* out);      // false if nothing is waiting
-    void sleep_until_input();       // returns at once if something is waiting, and after
-                                    // any interrupt (so at least every timer tick)
-    bos_event read_key();           // waits for a BOS_EVENT_KEY_DOWN, drops everything else
+    void wait(uint64_t deadline);   // let other threads run until something is waiting, or
+                                    // until timer::uptime_ms() reaches the deadline
+    // Waits for a BOS_EVENT_KEY_DOWN and drops everything else. Returns type 0
+    // if the process is being killed.
+    bos_event read_key();
     void flush();                   // drop everything that is waiting
 
     // The pointer stays inside 0..width-1, 0..height-1. Also moves it to the centre.
     void set_pointer_area(int width, int height);
 
     // Ctrl+C, noticed as soon as the key is pressed, even if nobody reads events.
-    bool interrupt_pending();
-    bool take_interrupt();          // returns it and resets it
+    bool take_interrupt();              // was it pressed? Also resets it
+    const void* interrupt_channel();    // sched::wake() is called on this
 
     // ---- for the drivers' interrupt handlers ----
     void push_scancode(uint8_t code);

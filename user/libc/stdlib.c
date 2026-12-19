@@ -1,3 +1,4 @@
+#include <bos.h>
 #include <ctype.h>
 #include <errno.h>
 #include <limits.h>
@@ -16,7 +17,8 @@ _Static_assert(sizeof(Block) == 16, "payload must stay 16-byte aligned");
 
 #define GROW_STEP (64 * 1024)
 
-static Block* free_list;
+static Block*  free_list;
+static mutex_t heap_lock = MUTEX_INIT;     /* protects the list */
 
 static void insert_free(Block* b) {
     Block** link = &free_list;
@@ -38,7 +40,7 @@ static void insert_free(Block* b) {
     }
 }
 
-void* malloc(size_t size) {
+static void* malloc_locked(size_t size) {
     if (size > PTRDIFF_MAX - GROW_STEP) {
         errno = ENOMEM;
         return NULL;
@@ -72,9 +74,19 @@ void* malloc(size_t size) {
     }
 }
 
+void* malloc(size_t size) {
+    mutex_lock(&heap_lock);
+    void* p = malloc_locked(size);
+    mutex_unlock(&heap_lock);
+    return p;
+}
+
 void free(void* p) {
-    if (p)
-        insert_free((Block*)p - 1);
+    if (!p)
+        return;
+    mutex_lock(&heap_lock);
+    insert_free((Block*)p - 1);
+    mutex_unlock(&heap_lock);
 }
 
 void* calloc(size_t count, size_t size) {
@@ -139,7 +151,8 @@ long strtol(const char* s, char** end, int base) {
 int atoi(const char* s) { return (int)strtol(s, NULL, 10); }
 int abs(int v)          { return v < 0 ? -v : v; }
 
-static uint64_t random_state = 1;
+/* One sequence per thread, so threads can't disturb each other's. */
+static __thread uint64_t random_state = 1;
 
 void srand(unsigned seed) { random_state = seed; }
 

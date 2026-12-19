@@ -34,14 +34,19 @@ namespace kernel::mm {
     // before touching any pointer that came from a program.
     bool vmm_user_accessible(uint64_t virt, uint64_t size, bool write);
 
-    // Unmap the whole lower half and free its page tables AND the mapped frames.
-    void vmm_destroy_user();
+    // ---- address spaces ----
+    // Each has its own lower half; the upper half (the kernel) is the same in all.
+    // Everything above that takes a virtual address means the current space.
+    uint64_t vmm_kernel_space();                // its lower half is not for programs
+    uint64_t vmm_current_space();
+    uint64_t vmm_create_space();                // empty lower half
+    void     vmm_switch(uint64_t space);
+    // Frees the page tables AND every frame mapped in the lower half.
+    void     vmm_destroy_space(uint64_t space); // must not be the current one
 
     // Make device registers at `phys` accessible (uncached) and return a pointer
     // to them. They appear at the same place as RAM does: phys + HHDM offset.
     void* vmm_map_mmio(uint64_t phys, uint64_t size);
-
-    uint64_t vmm_kernel_root();     // physical address of the PML4 (what CR3 holds)
 
     // Debug: do the same 4-level walk the CPU does for `virt`, printing every
     // step on serial (table, slot index, slot contents). Changes nothing.

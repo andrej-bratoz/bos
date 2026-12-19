@@ -17,6 +17,17 @@
 #define BOS_SYS_UPTIME_MS  7    /* ()                                     ms since boot          */
 #define BOS_SYS_MAP_FRAMEBUFFER 8 /* (struct bos_framebuffer* out)       0; the console stops drawing until exit */
 #define BOS_SYS_GET_EVENT  9    /* (struct bos_event* out, int timeout_ms) 1 = event, 0 = timed out; -1 waits forever */
+#define BOS_SYS_SPAWN          10 /* (const char* path, char* const argv[]) pid; argv ends with NULL */
+#define BOS_SYS_WAIT           11 /* (int pid, int* code, int timeout_ms) pid, 0 = timed out; pid -1 = any child */
+#define BOS_SYS_KILL           12 /* (int pid)                            0                      */
+#define BOS_SYS_GET_PID        13 /* ()                                   pid                    */
+#define BOS_SYS_THREAD_CREATE  14 /* (void (*entry)(a, b), a, b)          thread id; entry must not return */
+#define BOS_SYS_THREAD_EXIT    15 /* (int result)                         never returns          */
+#define BOS_SYS_THREAD_JOIN    16 /* (int id, int* result)                0                      */
+#define BOS_SYS_YIELD          17 /* ()                                   0                      */
+#define BOS_SYS_SET_TLS        18 /* (void* base)                         0; base of the FS segment */
+#define BOS_SYS_FUTEX_WAIT     19 /* (int* p, int expected, int timeout_ms) 0 = woken; sleeps only if *p == expected */
+#define BOS_SYS_FUTEX_WAKE     20 /* (int* p, int count)                  threads woken          */
 
 #define BOS_STDIN   0
 #define BOS_STDOUT  1

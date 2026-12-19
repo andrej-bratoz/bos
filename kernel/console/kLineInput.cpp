@@ -7,6 +7,8 @@ namespace kernel::console {
         size_t length = 0;
         for (;;) {
             bos_event e = input::read_key();
+            if (e.type == 0)
+                return -1;
             bool ctrl = e.modifiers & BOS_MOD_CTRL;
             bool alt  = e.modifiers & BOS_MOD_ALT;
             if (e.key == BOS_KEY_ENTER) {

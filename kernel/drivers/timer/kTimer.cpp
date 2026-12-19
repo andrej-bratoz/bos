@@ -3,6 +3,7 @@
 #include "arch/x86_64/kCpu.h"
 #include "arch/x86_64/kIrq.h"
 #include "core/kPanic.h"
+#include "proc/kSched.h"
 
 namespace {
     constexpr uint16_t kChannel0   = 0x40;
@@ -16,7 +17,10 @@ namespace {
 
     volatile uint64_t g_ticks;      // written only by the IRQ handler
 
-    void on_tick() { g_ticks = g_ticks + 1; }
+    void on_tick() {
+        g_ticks = g_ticks + 1;
+        kernel::sched::on_tick();
+    }
 }
 
 namespace kernel::timer {

@@ -3,7 +3,7 @@
 #include <errno.h>
 #include <unistd.h>
 
-int errno;
+__thread int errno;
 
 static long syscall3(long number, long a, long b, long c) {
     long result;
@@ -46,3 +46,24 @@ uint64_t uptime_ms(void)       { return (uint64_t)syscall3(BOS_SYS_UPTIME_MS, 0,
 
 int map_framebuffer(struct bos_framebuffer* out) { return (int)check(syscall3(BOS_SYS_MAP_FRAMEBUFFER, (long)out, 0, 0)); }
 int get_event(struct bos_event* out, int timeout_ms)      { return (int)check(syscall3(BOS_SYS_GET_EVENT, (long)out, timeout_ms, 0)); }
+
+int spawn(const char* path, char* const argv[])           { return (int)check(syscall3(BOS_SYS_SPAWN, (long)path, (long)argv, 0)); }
+int wait_process(int pid, int* code, int timeout_ms)      { return (int)check(syscall3(BOS_SYS_WAIT, pid, (long)code, timeout_ms)); }
+int kill_process(int pid)                                 { return (int)check(syscall3(BOS_SYS_KILL, pid, 0, 0)); }
+int get_pid(void)                                         { return (int)syscall3(BOS_SYS_GET_PID, 0, 0, 0); }
+
+int  thread_join(int id, int* result)                     { return (int)check(syscall3(BOS_SYS_THREAD_JOIN, id, (long)result, 0)); }
+void thread_yield(void)                                   { syscall3(BOS_SYS_YIELD, 0, 0, 0); }
+int  futex_wait(int* p, int expected, int timeout_ms)     { return (int)check(syscall3(BOS_SYS_FUTEX_WAIT, (long)p, expected, timeout_ms)); }
+int  futex_wake(int* p, int count)                        { return (int)check(syscall3(BOS_SYS_FUTEX_WAKE, (long)p, count, 0)); }
+
+void thread_exit(int result) {
+    syscall3(BOS_SYS_THREAD_EXIT, result, 0, 0);
+    __builtin_unreachable();
+}
+
+/* For thread.c */
+int __thread_create(void (*entry)(void*, void*), void* a, void* b) {
+    return (int)check(syscall3(BOS_SYS_THREAD_CREATE, (long)entry, (long)a, (long)b));
+}
+void __set_tls(void* base) { syscall3(BOS_SYS_SET_TLS, (long)base, 0, 0); }

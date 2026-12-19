@@ -3,6 +3,7 @@
 #include "drivers/input/kKeyboard.h"
 #include "drivers/input/kMouse.h"
 #include "drivers/input/kPs2.h"
+#include "proc/kSched.h"
 
 namespace {
     using namespace kernel;
@@ -32,6 +33,7 @@ namespace {
             return;                             // full: drop it
         g_queue[g_head % kQueueSize] = raw;
         g_head++;
+        sched::wake(&g_queue);
     }
 
     bool pop(RawInput* out) {
@@ -144,15 +146,10 @@ namespace kernel::input {
         }
     }
 
-    void sleep_until_input() {
-        // Input arriving between the check and hlt must not be slept through.
-        // sti takes effect only after the next instruction, so "sti; hlt"
-        // can't be split by an interrupt.
-        __asm__ volatile ("cli");
+    void wait(uint64_t deadline) {
+        arch::InterruptsOff guard;
         if (g_head == g_tail)
-            __asm__ volatile ("sti; hlt" : : : "memory");
-        else
-            __asm__ volatile ("sti" : : : "memory");
+            sched::block(&g_queue, deadline);
     }
 
     bos_event read_key() {
@@ -161,7 +158,9 @@ namespace kernel::input {
             while (poll(&e))
                 if (e.type == BOS_EVENT_KEY_DOWN)
                     return e;
-            sleep_until_input();
+            if (sched::killed())
+                return {};
+            wait(sched::kNever);
         }
     }
 
@@ -178,7 +177,7 @@ namespace kernel::input {
         g_y = height / 2;
     }
 
-    bool interrupt_pending() { return g_interrupt; }
+    const void* interrupt_channel() { return (const void*)&g_interrupt; }
 
     bool take_interrupt() {
         bool was = g_interrupt;
@@ -189,8 +188,10 @@ namespace kernel::input {
     void push_scancode(uint8_t code) {
         if ((code & 0x7F) == 0x1D)              // Ctrl, left or right
             g_irq_ctrl = !(code & 0x80);
-        else if (code == 0x2E && g_irq_ctrl)    // C
+        else if (code == 0x2E && g_irq_ctrl) {  // C
             g_interrupt = true;
+            sched::wake(interrupt_channel());
+        }
 
         RawInput raw = {};
         raw.scancode = code;

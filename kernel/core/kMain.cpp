@@ -9,6 +9,7 @@
 #include "arch/x86_64/kUser.h"
 #include "fs/kFat.h"
 #include "fs/kRamDisk.h"
+#include "proc/kProcess.h"
 #include "syscall/kSyscall.h"
 #include "mm/kPmm.h"
 #include "mm/kVmm.h"
@@ -166,6 +167,8 @@ void kernel_main(const kernel::BootInfo& boot) {
 
     arch::user_init();
     syscall::init();
+    proc::init();
+    p.print("Scheduler: running\n");
 
     bool disk = false;
     if (boot.disk_image) {
@@ -196,6 +199,6 @@ void kernel_main(const kernel::BootInfo& boot) {
     if (!disk)
         console::print("No disk found.\n");
 
-    // Never returns. It sleeps in hlt whenever there is no key to handle.
+    // Never returns. It is the kernel's own thread; others run while it waits.
     console::run_prompt();
 }

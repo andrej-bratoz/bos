@@ -15,7 +15,7 @@ This file is the textbook for what has already been built. Add to it as you go.
 Writing an explanation down is the best test of whether you understand it.
 
 **Coming from Windows application development?** Read
-[chapter 15](#15-windows--binkos-a-rosetta-stone) first. It maps the Win32
+[chapter 16](#16-windows--binkos-a-rosetta-stone) first. It maps the Win32
 concepts you know (`VirtualAlloc`, access violations, `GetMessage`, IRQLs) to
 the mechanisms underneath them, and to where they live in BinkOS.
 
@@ -38,8 +38,9 @@ the mechanisms underneath them, and to where they live in BinkOS.
 12. [Paging: our own page tables](#12-paging-our-own-page-tables)
 13. [Timer, keyboard and console](#13-timer-keyboard-and-console)
 14. [Programs: disk, ELF and ring 3](#14-programs-disk-elf-and-ring-3)
-15. [Windows ↔ BinkOS: a Rosetta stone](#15-windows--binkos-a-rosetta-stone)
-16. [General reading list](#16-general-reading-list)
+15. [Processes and threads](#15-processes-and-threads)
+16. [Windows ↔ BinkOS: a Rosetta stone](#16-windows--binkos-a-rosetta-stone)
+17. [General reading list](#17-general-reading-list)
 
 ---
 
@@ -916,26 +917,26 @@ at this address with these permissions". `mem_size` larger than `file_size`
 means the rest is zero, which is how `.bss` takes no space in the file.
 
 **Entering ring 3.** No instruction calls into a lower privilege level. But
-`iretq` returns to whatever level the saved `CS` says, so `user_enter` builds
-the frame of an interrupt that never happened and "returns" from it.
+`iretq` returns to whatever level the saved `CS` says, so
+`prepare_user_stack` builds the frame of an interrupt that never happened and
+"returns" from it.
 
 **Coming back.** Only interrupts lead to ring 0. The CPU then takes the kernel
 stack from the TSS (`rsp0`), because the program's stack can't be trusted. A
-system call is `int 0x80`, whose gate is the only one ring 3 may use. `exit`
-drops that stack and continues where `user_enter` was called, like `longjmp`.
+system call is `int 0x80`, whose gate is the only one ring 3 may use.
 
 **Never trust a pointer.** The kernel *can* write to its own memory, so
 `read(0, kernel_address, n)` would do it for the program. Every pointer goes
 through `vmm_user_accessible` first.
 
 **Crashes and Ctrl+C.** An exception whose saved `CS` is ring 3 ends the program
-instead of panicking. Ctrl+C sets a flag in the keyboard IRQ, and it's checked on
-every way back to ring 3. The timer interrupts even `for (;;);`, so that
-always happens within 10 ms.
+instead of panicking. Ctrl+C wakes the prompt, which marks the program as killed.
+That mark is checked on every way back to ring 3. The timer interrupts even
+`for (;;);`, so that always happens within 10 ms.
 
 ### In the code
 - `kernel/fs/kFat.cpp`, `kernel/proc/kElf.cpp`, `kernel/proc/kProcess.cpp`
-- `kernel/arch/x86_64/kUserEnter.S`: the way in and the way out
+- `kernel/arch/x86_64/kUser.cpp`: `prepare_user_stack`, the way in
 - `kernel/syscall/kSyscall.cpp`, `include/bos/syscall.h`, `user/libc/syscall.c`: both sides of a system call
 
 ### Try it
@@ -948,11 +949,71 @@ always happens within 10 ms.
 - OSTEP: **"Mechanism: Limited Direct Execution"**
 
 ### What's next
-`exec` and a shell in ring 3, then phase 3: several processes at once.
+Chapter 15: several programs at once.
 
 ---
 
-## 15. Windows ↔ BinkOS: a Rosetta stone
+## 15. Processes and threads
+
+### Concepts
+
+**Process and thread.** A process owns things: an address space, open files, an
+exit code. A thread is something the CPU runs: registers, a user stack and a kernel
+stack. The scheduler only knows threads. Each one points to its process.
+
+**The context switch** is a function call that returns in another thread.
+`context_switch` pushes six registers, changes `RSP` to another kernel stack, pops
+six registers and returns, to wherever *that* thread once called it. The user
+registers are further up on the same stack, saved by the interrupt that got us
+into the kernel. A new thread gets a stack prepared to look as if it had been here before.
+
+**What else is switched:** `CR3` (the address space), the TSS `rsp0` (where the next
+interrupt puts its frame), the FPU/SSE registers and the FS base (thread-local storage).
+
+**Preemption.** The timer tick only sets a flag. The switch happens when an
+interrupt or system call is about to return to ring 3 (`before_return_to_user`). So
+kernel code never loses the CPU halfway, and the heap, FAT and console need no
+locks. The price: a long system call delays everyone, which is why
+`sys_write` works in chunks and calls `yield_if_needed`.
+
+**Waiting.** `block(channel, deadline)` sleeps until someone calls `wake(channel)`. A
+channel is any address both agree on. Checking the condition and going to
+sleep must happen with interrupts off, or the wake could come in between: the lost wakeup
+from chapter 13 again. If nobody can run, the idle thread does `hlt`.
+
+**Killing** is cooperative too. It sets a flag and wakes all threads of the process. Each
+notices on its way out of the kernel and exits by itself, so no kernel work
+is ever cut off in the middle. The last thread frees the address space, and the
+next thread to run frees the kernel stack the dead one was standing on.
+
+**Checked pointers go stale.** While one thread waits in a system call, another may exit,
+and its stack is unmapped. So `copy_to_user` checks at the moment of writing, not at the start.
+
+**Futex.** A mutex is an integer in user memory, changed with atomic instructions. Only
+if it's taken do we need the kernel, to sleep: "wait, if the value is still 2". The
+kernel compares and sleeps as one step, so an unlock can't be missed.
+
+### In the code
+- `kernel/proc/kSched.cpp`, `kernel/arch/x86_64/kSwitch.S`
+- `kernel/proc/kProcess.cpp`: `spawn`, `wait`, `run`, `finish_process`
+- `user/libc/thread.c`: thread-local storage, `thread_create`, the mutex
+
+### Try it
+- Remove the lock in `user/apps/parallel`, make the loop longer and add to `total` directly. Is the sum still right?
+- Comment out `sched::on_tick()` in `kTimer.cpp` and start a thread that loops forever.
+- Print `previous->id` and `next->id` in `switch_thread` on serial while `parallel` runs.
+
+### Further reading
+- OSTEP: the chapters on scheduling, **"Locks"** and **"Condition Variables"**
+- Ulrich Drepper: **"Futexes Are Tricky"** and "ELF Handling For Thread-Local Storage"
+- xv6 book: "Scheduling" (its `sleep`/`wakeup` is our `block`/`wake`)
+
+### What's next
+Shared memory and messages, so that programs can give a window manager their pixels.
+
+---
+
+## 16. Windows ↔ BinkOS: a Rosetta stone
 
 If you've written Win32 code (`user32`, `shell32`, COM), you've used every
 mechanism in this document, from the *outside*. Windows hides them behind
@@ -967,7 +1028,7 @@ APIs; BinkOS builds them from the inside. This chapter connects the two.
 | `VirtualAlloc(MEM_COMMIT)` + first touch | Windows maps lazily: the first access **page faults**, the kernel grabs a zeroed frame, maps it, and retries the instruction ("demand paging"). BinkOS maps eagerly: `pmm_alloc_page` + `vmm_map` right away. |
 | `PAGE_READONLY`, `PAGE_READWRITE`, `PAGE_EXECUTE_READ` | The Writable and No-Execute bits in the last page table entry (chapter 12). `VirtualProtect` = rewrite those bits + `invlpg`. |
 | Access violation `0xC0000005`, `__try/__except` | Hardware: page fault, exception 14 (chapter 5). The kernel's handler decides that the access is invalid and turns it into a *structured exception* delivered to the thread. BinkOS just panics. |
-| Each process has its own address space | Each process gets its own PML4; switching processes writes `CR3` (planned). |
+| Each process has its own address space | Each process gets its own PML4; switching processes writes `CR3` (chapter 15). |
 | User space = lower half, kernel = upper half (`0xFFFF8...`) | Exactly the same split (chapter 3). |
 | `HeapAlloc` / CRT `malloc` | A free-list allocator on top of pages, like `kmalloc` (chapter 7). |
 | Kernel pools (`ExAllocatePool`, NonPagedPool) | `kmalloc`. BinkOS never swaps memory to disk, so everything is "non-paged". |
@@ -983,7 +1044,7 @@ APIs; BinkOS builds them from the inside. This chapter connects the two.
 | Interrupt Service Routine (ISR) | A handler registered with `irq_enable` |
 | DPC (Deferred Procedure Call) | The "keep handlers tiny" rule: the IRQ handler only queues work, and the rest runs later outside interrupt context (the keyboard's scancode queue, chapter 13) |
 | IRQL `PASSIVE_LEVEL` | Normal kernel code, interrupts on (`sti`) |
-| IRQL `DISPATCH_LEVEL` | Scheduler switching disabled (planned) |
+| IRQL `DISPATCH_LEVEL` | All kernel code: a thread is only switched when it returns to ring 3 or waits (chapter 15) |
 | IRQL `DIRQL` / `HIGH_LEVEL` | Inside an interrupt handler: the interrupt gate cleared `IF`, so no other interrupt can come in |
 | Bugcheck `IRQL_NOT_LESS_OR_EQUAL` (0xA) | Touching something you mustn't at that level. The BinkOS version is calling `kmalloc` from an IRQ handler (chapter 7). |
 
@@ -1024,7 +1085,7 @@ nobody memorises them.
 
 ---
 
-## 16. General reading list
+## 17. General reading list
 
 The main references, roughly in order of usefulness for this project:
 
@@ -1036,4 +1097,4 @@ The main references, roughly in order of usefulness for this project:
 6. **AMD64 Architecture Programmer's Manual, Vol. 2**, the same material, often explained more clearly.
 7. **Limine `PROTOCOL.md`**: our bootloader's interface.
 8. **System V AMD64 ABI**: calling convention, which registers are saved by whom, stack alignment.
-9. **Windows Internals, 7th edition**: if you know Windows from the application side, the best bridge to the kernel side (chapter 15).
+9. **Windows Internals, 7th edition**: if you know Windows from the application side, the best bridge to the kernel side (chapter 16).

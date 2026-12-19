@@ -17,7 +17,9 @@ namespace {
     using namespace kernel::arch;
     using namespace kernel::mm;
 
-    uint64_t g_root = 0;            // physical address of our PML4
+    uint64_t g_root = 0;            // physical address of the current PML4 (what CR3 holds)
+    uint64_t g_kernel_root = 0;     // the one made by vmm_init
+    bool     g_kernel_half_shared = false;
     uint64_t g_nx = 0;              // kPteNoExecute if the CPU supports it, else 0
     bool     g_active = false;      // our tables are loaded in CR3
     size_t   g_table_pages = 0;     // page table pages allocated (statistics)
@@ -54,6 +56,8 @@ namespace {
             if (!(entry & kPtePresent)) {
                 if (!create)
                     return nullptr;
+                KERNEL_PANIC_ON(l == 4 && table_index(virt, 4) >= 256 && g_kernel_half_shared,
+                                "vmm: other address spaces would miss this kernel mapping");
                 // Intermediate entries are permissive; the last level decides.
                 // (The CPU ANDs Writable/User over all levels, so they must be set here.)
                 entry = alloc_table() | kPtePresent | kPteWritable;
@@ -185,15 +189,32 @@ namespace kernel::mm {
         return true;
     }
 
-    void vmm_destroy_user() {
-        uint64_t* root = table_at(g_root);
-        for (int i = 0; i < 256; i++) {
-            if (root[i] & kPtePresent) {
+    uint64_t vmm_kernel_space()  { return g_kernel_root; }
+    uint64_t vmm_current_space() { return g_root; }
+
+    uint64_t vmm_create_space() {
+        uint64_t space = alloc_table();
+        // Share the kernel's half by pointing at the same second-level tables.
+        memcpy(table_at(space) + 256, table_at(g_kernel_root) + 256, 256 * sizeof(uint64_t));
+        g_kernel_half_shared = true;
+        return space;
+    }
+
+    void vmm_switch(uint64_t space) {
+        if (space == g_root)
+            return;
+        g_root = space;
+        write_cr3(space);       // also forgets all cached translations
+    }
+
+    void vmm_destroy_space(uint64_t space) {
+        KERNEL_PANIC_ON(space == g_root || space == g_kernel_root, "destroying an address space in use");
+        uint64_t* root = table_at(space);
+        for (int i = 0; i < 256; i++)
+            if (root[i] & kPtePresent)
                 free_table(root[i] & kPteAddressMask, 3);
-                root[i] = 0;
-            }
-        }
-        write_cr3(g_root);      // forget all cached translations
+        pmm_free_page(space);
+        g_table_pages--;
     }
 
     void* vmm_map_mmio(uint64_t phys, uint64_t size) {
@@ -203,8 +224,6 @@ namespace kernel::mm {
                         "vmm_map_mmio: range already mapped differently");
         return phys_to_virt(phys);
     }
-
-    uint64_t vmm_kernel_root() { return g_root; }
 
     void vmm_debug_walk(uint64_t virt) {
         debug::SerialPrinter p;
@@ -260,7 +279,7 @@ namespace kernel::mm {
         write_cr0(read_cr0() | kCr0WriteProtect);
 
         // 2. An empty top-level table.
-        g_root = alloc_table();
+        g_root = g_kernel_root = alloc_table();
 
         // 3. The kernel image, each part with its own permissions.
         auto map_kernel = [&](const char* start, const char* end, uint32_t flags, const char* what) {

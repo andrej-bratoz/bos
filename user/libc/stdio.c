@@ -1,3 +1,4 @@
+#include <bos.h>
 #include <errno.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -5,7 +6,10 @@
 #include <string.h>
 #include <unistd.h>
 
+/* Public functions lock the file; the *_unlocked ones expect that it is. A whole
+   printf is one unit, so the output of different threads doesn't get mixed. */
 struct FILE {
+    mutex_t lock;
     int    fd;
     int    at_end, failed;
     size_t position, length;    /* unread part of the buffer */
@@ -16,6 +20,8 @@ static FILE standard[3] = { { .fd = 0 }, { .fd = 1 }, { .fd = 2 } };
 FILE* const stdin  = &standard[0];
 FILE* const stdout = &standard[1];
 FILE* const stderr = &standard[2];
+
+static size_t fwrite_unlocked(const void* data, size_t size, size_t count, FILE* f);
 
 /* ---- printf --------------------------------------------------------------- */
 
@@ -29,7 +35,7 @@ typedef struct {
 } Sink;
 
 static void sink_flush(Sink* s) {
-    fwrite(s->out, 1, s->used, s->file);
+    fwrite_unlocked(s->out, 1, s->used, s->file);
     s->used = 0;
 }
 
@@ -200,9 +206,12 @@ static void format_to(Sink* s, const char* p, va_list args) {
 int vfprintf(FILE* f, const char* format, va_list args) {
     char buffer[256];
     Sink s = { buffer, sizeof(buffer), 0, f, 0 };
+    mutex_lock(&f->lock);
     format_to(&s, format, args);
     sink_flush(&s);
-    return f->failed ? -1 : (int)s.total;
+    int failed = f->failed;
+    mutex_unlock(&f->lock);
+    return failed ? -1 : (int)s.total;
 }
 
 int vsnprintf(char* out, size_t size, const char* format, va_list args) {
@@ -241,7 +250,7 @@ int snprintf(char* out, size_t size, const char* format, ...) {
 
 /* ---- writing -------------------------------------------------------------- */
 
-size_t fwrite(const void* data, size_t size, size_t count, FILE* f) {
+static size_t fwrite_unlocked(const void* data, size_t size, size_t count, FILE* f) {
     size_t total = size * count, done = 0;
     while (done < total) {
         ssize_t n = write(f->fd, (const char*)data + done, total - done);
@@ -252,6 +261,13 @@ size_t fwrite(const void* data, size_t size, size_t count, FILE* f) {
         done += (size_t)n;
     }
     return size ? done / size : 0;
+}
+
+size_t fwrite(const void* data, size_t size, size_t count, FILE* f) {
+    mutex_lock(&f->lock);
+    size_t n = fwrite_unlocked(data, size, count, f);
+    mutex_unlock(&f->lock);
+    return n;
 }
 
 int fputc(int c, FILE* f) {
@@ -295,7 +311,7 @@ int fclose(FILE* f) {
     return result;
 }
 
-int fgetc(FILE* f) {
+static int fgetc_unlocked(FILE* f) {
     if (f->position == f->length) {
         ssize_t n = read(f->fd, f->buffer, sizeof(f->buffer));
         if (n <= 0) {
@@ -309,18 +325,27 @@ int fgetc(FILE* f) {
     return f->buffer[f->position++];
 }
 
+int fgetc(FILE* f) {
+    mutex_lock(&f->lock);
+    int c = fgetc_unlocked(f);
+    mutex_unlock(&f->lock);
+    return c;
+}
+
 int getchar(void) { return fgetc(stdin); }
 
 char* fgets(char* out, int size, FILE* f) {
     int n = 0;
+    mutex_lock(&f->lock);
     while (n + 1 < size) {
-        int c = fgetc(f);
+        int c = fgetc_unlocked(f);
         if (c == EOF)
             break;
         out[n++] = (char)c;
         if (c == '\n')
             break;
     }
+    mutex_unlock(&f->lock);
     if (n == 0)
         return NULL;
     out[n] = '\0';
@@ -329,12 +354,14 @@ char* fgets(char* out, int size, FILE* f) {
 
 size_t fread(void* out, size_t size, size_t count, FILE* f) {
     size_t total = size * count, done = 0;
+    mutex_lock(&f->lock);
     while (done < total) {
-        int c = fgetc(f);
+        int c = fgetc_unlocked(f);
         if (c == EOF)
             break;
         ((unsigned char*)out)[done++] = (unsigned char)c;
     }
+    mutex_unlock(&f->lock);
     return size ? done / size : 0;
 }
 

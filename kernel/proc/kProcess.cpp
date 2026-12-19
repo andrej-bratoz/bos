@@ -1,17 +1,13 @@
 #include "proc/kProcess.h"
 #include <bos/error.h>
-#include <bos/event.h>
-#include <bos/framebuffer.h>
-#include <bos/syscall.h>
 #include "arch/x86_64/kCpu.h"
 #include "arch/x86_64/kUser.h"
 #include "console/kConsole.h"
-#include "console/kLineInput.h"
+#include "core/kPanic.h"
 #include "drivers/input/kInput.h"
 #include "drivers/serial/kSerial.h"
-#include "drivers/timer/kTimer.h"
 #include "drivers/video/kFramebuffer.h"
-#include "fs/kFat.h"
+#include "lib/kStdIO.h"
 #include "lib/kString.h"
 #include "mm/kHeap.h"
 #include "mm/kMemory.h"
@@ -24,43 +20,63 @@ extern kernel::Framebuffer* g_Framebuffer;
 namespace {
     using namespace kernel;
     using namespace kernel::proc;
-    using console::print;
 
-    constexpr int    kFirstFileFd = 3;
-    constexpr int    kMaxFiles    = 16;
-    constexpr size_t kMaxPath     = 256;
-    constexpr size_t kMaxLine     = 256;
     // Kept free for the kernel, so a greedy program can't starve it.
     constexpr size_t kReservedPages = 1024;
 
-    struct Process {
-        const char* name;
-        uint64_t heap_end;          // what sbrk reports, any alignment
-        uint64_t heap_mapped;       // end of the mapped heap pages
-        bool     file_open[kMaxFiles];
-        fs::File files[kMaxFiles];
-        char     line[kMaxLine];    // last line typed, handed out by read(0)
-        size_t   line_length, line_position;
-        bool     reads_events;      // called get_event
-        bool     owns_screen;       // the framebuffer is mapped at kUserFramebuffer
-    };
-    Process g_current;
+    Process  g_kernel;              // pid 0: the prompt and the idle thread
+    Process* g_processes = &g_kernel;
+    int      g_next_pid = 1;
+    Process* g_display_owner;
 
-    fs::File* file_from_fd(int fd) {
-        int i = fd - kFirstFileFd;
-        return i >= 0 && i < kMaxFiles && g_current.file_open[i] ? &g_current.files[i] : nullptr;
+    bool enough_memory(uint64_t pages) { return pages + kReservedPages <= mm::pmm_free_page_count(); }
+
+    Process* find_process(int pid) {
+        for (Process* p = g_processes; p; p = p->next)
+            if (p->pid == pid)
+                return p;
+        return nullptr;
     }
 
-    // Copies a string out of user memory, checking each page before touching it.
-    int copy_user_string(uint64_t from, char* to, size_t capacity) {
-        for (size_t i = 0; i < capacity; i++) {
-            if ((i == 0 || (from + i) % mm::kPageSize == 0) && !mm::vmm_user_accessible(from + i, 1, false))
-                return -BOS_EFAULT;
-            to[i] = *(const char*)(from + i);
-            if (!to[i])
-                return 0;
+    int process_count() {
+        int n = 0;
+        for (Process* p = g_processes; p; p = p->next)
+            n++;
+        return n;
+    }
+
+    // The prompt waits for its programs and for Ctrl+C at the same time.
+    const void* wait_channel(const Process* parent) {
+        return parent == &g_kernel ? input::interrupt_channel() : parent;
+    }
+
+    void put_everywhere(char c) {
+        console::putc(c);
+        debug::kSerialPutc(c);
+    }
+
+    __attribute__((format(printf, 1, 2)))
+    void report(const char* fmt, ...) {
+        va_list ap;
+        va_start(ap, fmt);
+        vformat(put_everywhere, fmt, ap);
+        va_end(ap);
+    }
+
+    uint64_t stack_top(int slot) { return kUserStackTop - slot * kUserStackSpacing; }
+
+    int alloc_stack(int slot) {
+        return user_alloc(stack_top(slot) - kUserStackSize, kUserStackSize, mm::kMapWrite);
+    }
+
+    void free_stack(int slot) {
+        for (uint64_t page = stack_top(slot) - kUserStackSize; page < stack_top(slot); page += mm::kPageSize) {
+            uint64_t phys;
+            if (mm::vmm_translate(page, &phys)) {
+                mm::vmm_unmap(page, mm::kPageSize);
+                mm::pmm_free_page(phys);
+            }
         }
-        return -BOS_EINVAL;
     }
 
     int load_file(const char* path, LoadedImage* image) {
@@ -70,6 +86,8 @@ namespace {
             return error;
         if (file.info.size == 0)
             return -BOS_ENOEXEC;
+        if (!enough_memory(file.info.size / mm::kPageSize))
+            return -BOS_ENOMEM;
         uint8_t* data = (uint8_t*)mm::kmalloc(file.info.size);
         if (!data)
             return -BOS_ENOMEM;
@@ -77,6 +95,40 @@ namespace {
         error = n < 0 ? (int)n : elf_load(data, file.info.size, image);
         mm::kfree(data);
         return error;
+    }
+
+    // Puts the strings and the argv array at the top of the stack.
+    int push_args(int argc, const char* const* argv, uint64_t* stack_pointer) {
+        uint64_t sp = *stack_pointer;
+        uint64_t pointers[kMaxArgs + 1] = {};
+        if (argc > kMaxArgs)
+            return -BOS_EINVAL;
+        size_t total = 0;
+        for (int i = 0; i < argc; i++) {
+            size_t length = strlen(argv[i]) + 1;
+            total += length;
+            if (total > kMaxArgBytes)
+                return -BOS_EINVAL;
+            sp -= length;
+            memcpy((void*)sp, argv[i], length);
+            pointers[i] = sp;
+        }
+        sp = mm::align_down(sp, 16) - mm::align_up((argc + 1) * 8, 16);
+        memcpy((void*)sp, pointers, (argc + 1) * 8);
+        *stack_pointer = sp;
+        return 0;
+    }
+
+    void set_name(Process* p, const char* path) {
+        const char* name = path;
+        for (const char* c = path; *c; c++)
+            if (*c == '/' || *c == '\\')
+                name = c + 1;
+        size_t n = strlen(name);
+        if (n > sizeof(p->name) - 1)
+            n = sizeof(p->name) - 1;
+        memcpy(p->name, name, n);
+        p->name[n] = '\0';
     }
 
     // The framebuffer in whole pages, as page tables need it.
@@ -88,32 +140,70 @@ namespace {
         return mm::align_up(end, mm::kPageSize) - framebuffer_first_page();
     }
 
-    // Puts the strings and the argv array at the top of the stack.
-    int push_args(int argc, const char* const* argv, uint64_t* stack_pointer) {
-        uint64_t sp = *stack_pointer;
-        uint64_t pointers[kMaxArgs + 1] = {};
-        if (argc > kMaxArgs)
-            return -BOS_EINVAL;
-        for (int i = 0; i < argc; i++) {
-            size_t length = strlen(argv[i]) + 1;
-            if (length > 1024)
-                return -BOS_EINVAL;
-            sp -= length;
-            memcpy((void*)sp, argv[i], length);
-            pointers[i] = sp;
+    void kill_process(Process* p, int code) {
+        if (p->killed)
+            return;
+        p->exit_code = code;
+        p->killed = true;
+        sched::wake_process(p);     // whatever they wait for, they notice and exit
+    }
+
+    void kill_group(int group, int code) {
+        for (Process* p = g_processes; p; p = p->next)
+            if (p->group == group)
+                kill_process(p, code);
+    }
+
+    // Runs in the last thread of the current process, just before it exits.
+    void finish_process() {
+        Process* p = current();
+        if (g_display_owner == p) {
+            // This is device memory, not RAM: it must be gone before
+            // vmm_destroy_space() frees everything that is still mapped.
+            if (p->framebuffer_mapped)
+                mm::vmm_unmap(kUserFramebuffer, framebuffer_mapped_size());
+            g_display_owner = nullptr;
+            input::flush();                 // keys meant for the program, not for the prompt
+            console::set_visible(true);
         }
-        sp = mm::align_down(sp, 16) - mm::align_up((argc + 1) * 8, 16);
-        memcpy((void*)sp, pointers, (argc + 1) * 8);
-        *stack_pointer = sp;
-        return 0;
+        for (Process* child = g_processes; child; child = child->next)
+            if (child->parent == p)
+                child->parent = &g_kernel;
+
+        uint64_t space = p->space;
+        p->space = mm::vmm_kernel_space();
+        mm::vmm_switch(p->space);
+        mm::vmm_destroy_space(space);
+
+        p->finished = true;
+        sched::wake(wait_channel(p->parent));
+        sched::wake(wait_channel(&g_kernel));   // children may have moved there
+    }
+
+    // Forget a finished process. All its threads have exited.
+    void remove_process(Process* p) {
+        while (sched::Thread* t = sched::find([&](sched::Thread& t) { return t.process == p; }))
+            sched::destroy_thread(t);
+        Process** link = &g_processes;
+        while (*link != p)
+            link = &(*link)->next;
+        *link = p->next;
+        delete p;
     }
 }
 
 namespace kernel::proc {
+    void init() {
+        memcpy(g_kernel.name, "kernel", 7);
+        g_kernel.space = mm::vmm_kernel_space();
+        sched::init(&g_kernel);
+    }
+
+    Process* current() { return sched::current()->process; }
+
     int user_alloc(uint64_t virt, uint64_t size, uint32_t map_flags) {
         uint64_t pages = size / mm::kPageSize;
-        uint64_t tables = pages / 512 + 4;
-        if (pages + tables + kReservedPages > mm::pmm_free_page_count())
+        if (!enough_memory(pages + pages / 512 + 4))    // + page tables
             return -BOS_ENOMEM;
         for (uint64_t i = 0; i < pages; i++) {
             uint64_t page = virt + i * mm::kPageSize, phys;
@@ -128,193 +218,228 @@ namespace kernel::proc {
         return 0;
     }
 
-    bool run(const char* path, int argc, const char* const* argv, int* result) {
-        g_current = {};
-        g_current.name = path;
+    int spawn(const char* path, int argc, const char* const* argv, Process* parent) {
+        if (process_count() >= kMaxProcesses)
+            return -BOS_EAGAIN;
+        if (!enough_memory(16))
+            return -BOS_ENOMEM;
 
+        Process* p = new Process{};
+        set_name(p, path);
+        p->parent = parent;
+        p->pid = g_next_pid++;
+        p->group = parent == &g_kernel ? p->pid : parent->group;
+        p->space = mm::vmm_create_space();
+
+        // Fill the new address space from the inside.
+        uint64_t old_space = mm::vmm_current_space();
+        mm::vmm_switch(p->space);
         LoadedImage image;
-        uint64_t sp = kUserStackTop;
+        uint64_t sp = stack_top(0);
         int error = load_file(path, &image);
         if (!error)
-            error = user_alloc(kUserStackTop - kUserStackSize, kUserStackSize, mm::kMapWrite);
+            error = alloc_stack(0);
         if (!error)
             error = push_args(argc, argv, &sp);
+        mm::vmm_switch(old_space);
 
-        if (error) {
-            *result = error;
-        } else {
-            g_current.heap_end = g_current.heap_mapped = image.end;
-            input::set_pointer_area(g_Framebuffer->width(), g_Framebuffer->height());
-            input::take_interrupt();            // forget an old Ctrl+C
-            *result = arch::user_run(image.entry, sp, argc, sp);
+        if (!error) {
+            p->heap_end = p->heap_mapped = image.end;
+            p->stack_slots = 1;
+            p->live_threads = 1;
+            if (!sched::create_user_thread(p, image.entry, sp, argc, sp))
+                error = -BOS_ENOMEM;
         }
-        // This is device memory, not RAM: it must be gone before
-        // vmm_destroy_user() frees everything that is still mapped.
-        if (g_current.owns_screen)
-            mm::vmm_unmap(kUserFramebuffer, framebuffer_mapped_size());
-        mm::vmm_destroy_user();
-        console::set_visible(true);
-        if (g_current.reads_events)
-            input::flush();                     // keys meant for the program, not for the prompt
-        return !error;
+        if (error) {
+            mm::vmm_destroy_space(p->space);
+            delete p;
+            return error;
+        }
+        p->next = g_processes;
+        g_processes = p;
+        return p->pid;
     }
 
-    void exit(int code) { arch::user_leave(code); }
+    int wait(int child_pid, int* code, uint64_t deadline) {
+        arch::InterruptsOff guard;
+        for (;;) {
+            bool any = false;
+            for (Process* p = g_processes; p; p = p->next) {
+                if (p->parent != current() || (child_pid != -1 && p->pid != child_pid))
+                    continue;
+                any = true;
+                if (p->finished) {
+                    int pid = p->pid;
+                    *code = p->exit_code;
+                    remove_process(p);
+                    return pid;
+                }
+            }
+            if (!any)
+                return -BOS_ECHILD;
+            if (!sched::block(wait_channel(current()), deadline))
+                return sched::killed() ? -BOS_EINTR : 0;
+        }
+    }
+
+    int kill(int pid) {
+        Process* p = find_process(pid);
+        if (!p || p->finished || p->group != current()->group)
+            return -BOS_ESRCH;
+        kill_process(p, kExitKilled);
+        return 0;
+    }
+
+    bool run(const char* path, int argc, const char* const* argv, int* result) {
+        input::take_interrupt();                // forget an old Ctrl+C
+        int leader = spawn(path, argc, argv, &g_kernel);
+        if (leader < 0) {
+            *result = leader;
+            return false;
+        }
+
+        bool interrupted = false;
+        arch::InterruptsOff guard;
+        for (;;) {
+            if (input::take_interrupt()) {
+                interrupted = true;
+                kill_group(leader, kExitInterrupted);
+            }
+            int code, pid;
+            while ((pid = wait(-1, &code, 0)) > 0) {
+                if (pid == leader) {
+                    *result = code;
+                    kill_group(leader, kExitKilled);    // what it left running
+                }
+            }
+            if (pid == -BOS_ECHILD)
+                break;                          // everyone is gone
+            sched::block(wait_channel(&g_kernel), sched::kNever);
+        }
+        if (interrupted) {
+            input::flush();                     // the Ctrl+C itself may still be queued
+            console::fresh_line();
+            console::print("^C\n");
+        }
+        return true;
+    }
+
+    void exit(int code) {
+        Process* p = current();
+        kill_process(p, code);
+        exit_thread(code);
+    }
+
+    // ---- threads ---------------------------------------------------------------
+
+    int create_thread(uint64_t entry, uint64_t a, uint64_t b) {
+        Process* p = current();
+        if (entry >= arch::kUserEnd)
+            return -BOS_EINVAL;                 // the CPU would fault in the kernel
+        // Unjoined threads keep their entry, so count those too.
+        int count = 0;
+        sched::find([&](sched::Thread& t) { count += t.process == p; return false; });
+        if (count >= kMaxThreads)
+            return -BOS_EAGAIN;
+        int slot = __builtin_ctzll(~p->stack_slots);
+
+        int error = enough_memory(kUserStackSize / mm::kPageSize + 16) ? alloc_stack(slot) : -BOS_ENOMEM;
+        if (error)
+            return error;
+        // 8 below the top: where a function expects to find its return address.
+        sched::Thread* t = sched::create_user_thread(p, entry, stack_top(slot) - 8, a, b);
+        if (!t) {
+            free_stack(slot);
+            return -BOS_ENOMEM;
+        }
+        t->stack_slot = slot;
+        p->stack_slots |= 1ull << slot;
+        p->live_threads++;
+        return t->id;
+    }
+
+    int join_thread(int id, int* result) {
+        arch::InterruptsOff guard;
+        for (;;) {
+            // Look it up every time: another thread may have joined it meanwhile.
+            sched::Thread* t = sched::find([&](sched::Thread& t) {
+                return t.id == id && t.process == current();
+            });
+            if (!t)
+                return -BOS_ESRCH;
+            if (t == sched::current())
+                return -BOS_EINVAL;
+            if (t->state == sched::State::Exited) {
+                *result = t->result;
+                sched::destroy_thread(t);
+                return 0;
+            }
+            if (!sched::block(t, sched::kNever))
+                return -BOS_EINTR;
+        }
+    }
+
+    void exit_thread(int result) {
+        sched::Thread* t = sched::current();
+        Process* p = t->process;
+        t->result = result;
+        if (p->live_threads == 1) {
+            if (!p->killed)
+                kill_process(p, result);        // the last thread simply ended
+            finish_process();
+        } else {
+            free_stack(t->stack_slot);
+            p->stack_slots &= ~(1ull << t->stack_slot);
+            sched::wake(t);                     // whoever joins us
+        }
+        p->live_threads--;
+        sched::exit_current();
+    }
+
+    // ---- display ---------------------------------------------------------------
+
+    bool display_is_taken() { return g_display_owner && g_display_owner != current(); }
+
+    int claim_display() {
+        if (display_is_taken())
+            return -BOS_EBUSY;
+        if (!g_display_owner) {
+            g_display_owner = current();
+            input::set_pointer_area(g_Framebuffer->width(), g_Framebuffer->height());
+        }
+        return 0;
+    }
+
+    int map_framebuffer() {
+        int error = claim_display();
+        if (error || current()->framebuffer_mapped)
+            return error;
+        if (!mm::vmm_map(kUserFramebuffer, framebuffer_first_page(), framebuffer_mapped_size(),
+                         mm::kMapWrite | mm::kMapUser))
+            return -BOS_ENOMEM;
+        current()->framebuffer_mapped = true;
+        console::set_visible(false);
+        return 0;
+    }
+
+    // ---- interrupts ------------------------------------------------------------
 
     void on_fault(const arch::InterruptFrame* f, const char* name) {
+        uint64_t address = arch::read_cr2();
         console::fresh_line();
-        print("%s crashed: %s at %lx", g_current.name, name, f->rip);
+        report("%s crashed: %s at %lx", current()->name, name, f->rip);
         if (f->vector == 14)
-            print(", %s address %lx", (f->error_code & 16) ? "executing" :
-                  (f->error_code & 2) ? "writing" : "reading", arch::read_cr2());
-        print("\n");
+            report(", %s address %lx", (f->error_code & 16) ? "executing" :
+                   (f->error_code & 2) ? "writing" : "reading", address);
+        report("\n");
         exit(kExitKilled);
     }
 
     void before_return_to_user() {
-        if (input::take_interrupt()) {
-            input::flush();                     // the Ctrl+C itself is still queued
-            console::fresh_line();
-            print("^C\n");
-            exit(kExitInterrupted);
-        }
-    }
-
-    int64_t sys_read(int fd, uint64_t buffer, uint64_t size) {
-        if (!mm::vmm_user_accessible(buffer, size, true))
-            return -BOS_EFAULT;
-        if (size == 0)
-            return 0;
-        if (fd == BOS_STDIN) {
-            Process& p = g_current;
-            if (p.line_position == p.line_length) {
-                int length = console::read_line(p.line, kMaxLine - 1);
-                if (length < 0)
-                    return -BOS_EINTR;
-                p.line[length] = '\n';          // replaces the terminator
-                p.line_length = length + 1;
-                p.line_position = 0;
-            }
-            size_t n = p.line_length - p.line_position;
-            if (n > size)
-                n = size;
-            memcpy((void*)buffer, p.line + p.line_position, n);
-            p.line_position += n;
-            return n;
-        }
-        fs::File* file = file_from_fd(fd);
-        return file ? fs::read(file, (void*)buffer, size) : -BOS_EBADF;
-    }
-
-    int64_t sys_write(int fd, uint64_t buffer, uint64_t size) {
-        if (fd != BOS_STDOUT && fd != BOS_STDERR)
-            return -BOS_EBADF;
-        if (!mm::vmm_user_accessible(buffer, size, false))
-            return -BOS_EFAULT;
-        for (uint64_t i = 0; i < size; i++) {
-            if (input::interrupt_pending())
-                return i;
-            char c = ((const char*)buffer)[i];
-            console::putc(c);
-            debug::kSerialPutc(c);              // so output can be copied from the host
-        }
-        return size;
-    }
-
-    int64_t sys_open(uint64_t user_path) {
-        char path[kMaxPath];
-        int error = copy_user_string(user_path, path, sizeof(path));
-        if (error)
-            return error;
-        for (int i = 0; i < kMaxFiles; i++) {
-            if (g_current.file_open[i])
-                continue;
-            error = fs::open(path, &g_current.files[i]);
-            if (error)
-                return error;
-            g_current.file_open[i] = true;
-            return i + kFirstFileFd;
-        }
-        return -BOS_EMFILE;
-    }
-
-    int64_t sys_close(int fd) {
-        if (!file_from_fd(fd))
-            return -BOS_EBADF;
-        g_current.file_open[fd - kFirstFileFd] = false;
-        return 0;
-    }
-
-    int64_t sys_sbrk(uint64_t grow) {
-        Process& p = g_current;
-        if (grow > kUserHeapEnd - p.heap_end)
-            return -BOS_ENOMEM;
-        uint64_t old_end = p.heap_end;
-        uint64_t mapped = mm::align_up(old_end + grow, mm::kPageSize);
-        if (mapped > p.heap_mapped) {
-            int error = user_alloc(p.heap_mapped, mapped - p.heap_mapped, mm::kMapWrite);
-            if (error)
-                return error;
-            p.heap_mapped = mapped;
-        }
-        p.heap_end = old_end + grow;
-        return old_end;
-    }
-
-    int64_t sys_map_framebuffer(uint64_t out) {
-        if (!mm::vmm_user_accessible(out, sizeof(bos_framebuffer), true))
-            return -BOS_EFAULT;
-        const Framebuffer& fb = *g_Framebuffer;
-        uint64_t first = framebuffer_first_page();
-        if (!g_current.owns_screen) {
-            if (!mm::vmm_map(kUserFramebuffer, first, framebuffer_mapped_size(), mm::kMapWrite | mm::kMapUser))
-                return -BOS_ENOMEM;
-            g_current.owns_screen = true;
-            console::set_visible(false);
-        }
-        bos_framebuffer info = {};
-        info.pixels = (uint32_t*)(kUserFramebuffer + (mm::virt_to_phys(fb.buffer()) - first));
-        info.width  = fb.width();
-        info.height = fb.height();
-        info.pitch  = fb.stride();
-        info.red_shift   = fb.format().red_shift;
-        info.green_shift = fb.format().green_shift;
-        info.blue_shift  = fb.format().blue_shift;
-        memcpy((void*)out, &info, sizeof(info));
-        return 0;
-    }
-
-    int64_t sys_get_event(uint64_t out, int timeout_ms) {
-        if (!mm::vmm_user_accessible(out, sizeof(bos_event), true))
-            return -BOS_EFAULT;
-        g_current.reads_events = true;
-        uint64_t start = timer::uptime_ms();
-        for (;;) {
-            if (input::interrupt_pending())
-                return -BOS_EINTR;
-            bos_event event;
-            if (input::poll(&event)) {
-                memcpy((void*)out, &event, sizeof(event));
-                return 1;
-            }
-            if (timeout_ms >= 0 && timer::uptime_ms() - start >= (uint64_t)timeout_ms)
-                return 0;
-            input::sleep_until_input();
-        }
-    }
-
-    int64_t sys_sleep_ms(uint64_t ms) {
-        uint64_t start = timer::uptime_ms();
-        if (ms == 0)
-            return 0;
-        for (;;) {
-            // One extra tick, because the current one is already partly over.
-            uint64_t elapsed = timer::uptime_ms() - start;
-            if (elapsed >= ms && elapsed - ms >= 1000 / timer::kHz)
-                return 0;
-            if (input::interrupt_pending())
-                return -BOS_EINTR;
-            __asm__ volatile ("hlt");
-        }
+        // Off until iretq, so no wake-up can slip in after the last check.
+        __asm__ volatile ("cli");
+        sched::yield_if_needed();
+        if (sched::killed())
+            exit_thread(current()->exit_code);
     }
 }
