@@ -89,7 +89,7 @@ All types, keys and fields are in `include/bos/event.h`.
   program falls behind the mouse.
 - The first event is usually the Enter key being released, from starting the program.
 - Ctrl+C still ends the program, so you can't use it as a shortcut yet.
-- In QEMU, click into the window to give it the mouse; Ctrl+Alt+G lets go.
+- In QEMU the pointer follows the host's exactly, without capturing the mouse.
 
 ## When it crashes
 

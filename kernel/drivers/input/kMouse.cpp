@@ -1,6 +1,7 @@
 #include "drivers/input/kMouse.h"
 #include <stdint.h>
 #include "arch/x86_64/kIrq.h"
+#include "arch/x86_64/kVmware.h"
 #include "drivers/input/kInput.h"
 #include "drivers/input/kPs2.h"
 #include "drivers/timer/kTimer.h"
@@ -31,6 +32,49 @@ namespace {
     int      g_received;
     uint64_t g_last_byte_ms;
 
+    // ---- absolute positions from the hypervisor (VMware mouse protocol) --------
+
+    constexpr uint32_t kVmMouseData    = 39;    // argument: number of words to read
+    constexpr uint32_t kVmMouseStatus  = 40;    // low half: words waiting
+    constexpr uint32_t kVmMouseCommand = 41;
+
+    constexpr uint32_t kVmMouseEnable   = 0x45414552;
+    constexpr uint32_t kVmMouseAbsolute = 0x53424152;
+    constexpr uint32_t kVmMouseVersion  = 0x3442554A;   // the first word after enabling
+
+    constexpr uint32_t kVmWordsPerEvent = 4;
+    constexpr uint32_t kVmLeft = 0x20, kVmRight = 0x10, kVmMiddle = 0x08;
+
+    bool g_absolute;
+
+    uint32_t vm_words_waiting() {
+        uint32_t status = arch::vmware_call(kVmMouseStatus, 0).eax;
+        return (status >> 16) == 0xFFFF ? 0 : status & 0xFFFF;      // all ones: error
+    }
+
+    bool vm_mouse_enable() {
+        if (!arch::vmware_available())
+            return false;
+        arch::vmware_call(kVmMouseCommand, kVmMouseEnable);
+        if (vm_words_waiting() == 0 || arch::vmware_call(kVmMouseData, 1).eax != kVmMouseVersion)
+            return false;
+        arch::vmware_call(kVmMouseCommand, kVmMouseAbsolute);
+        return true;
+    }
+
+    void vm_mouse_read() {
+        // Bounded, so a misbehaving hypervisor can't keep us in the interrupt.
+        for (int i = 0; i < 256 && vm_words_waiting() >= kVmWordsPerEvent; i++) {
+            arch::VmwareResult r = arch::vmware_call(kVmMouseData, kVmWordsPerEvent);
+            uint8_t buttons = ((r.eax & kVmLeft)   ? BOS_BUTTON_LEFT   : 0)
+                            | ((r.eax & kVmRight)  ? BOS_BUTTON_RIGHT  : 0)
+                            | ((r.eax & kVmMiddle) ? BOS_BUTTON_MIDDLE : 0);
+            push_mouse_position(r.ebx & 0xFFFF, r.ecx & 0xFFFF, -(int8_t)r.edx, buttons);
+        }
+    }
+
+    // ---- PS/2 packets ----------------------------------------------------------
+
     bool set_sample_rate(uint8_t rate) {
         return ps2_command(Ps2Port::Mouse, kSetSampleRate) && ps2_command(Ps2Port::Mouse, rate);
     }
@@ -39,6 +83,10 @@ namespace {
         uint8_t byte;
         if (!ps2_read_irq(Ps2Port::Mouse, &byte))
             return;
+        if (g_absolute) {
+            vm_mouse_read();        // the PS/2 byte is only a doorbell
+            return;
+        }
 
         // If a byte got lost, find the start of the next packet again:
         // after a pause, or by the bit that is always set in the first byte.
@@ -77,8 +125,13 @@ namespace kernel::input {
             ps2_command(Ps2Port::Mouse, kGetDeviceId) && ps2_receive(Ps2Port::Mouse, &id) &&
             id == kIdWithWheel)
             g_packet_size = 4;
-        return set_sample_rate(100) && ps2_command(Ps2Port::Mouse, kEnableReporting);
+        if (!set_sample_rate(100) || !ps2_command(Ps2Port::Mouse, kEnableReporting))
+            return false;
+        g_absolute = vm_mouse_enable();
+        return true;
     }
+
+    bool mouse_is_absolute() { return g_absolute; }
 
     void mouse_start() { arch::irq_enable(kMouseIrq, on_mouse_irq); }
 }

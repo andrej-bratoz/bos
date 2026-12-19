@@ -26,4 +26,7 @@ namespace kernel::input {
     void push_scancode(uint8_t code);
     // Movement since the last call (y grows downwards) and buttons held now.
     void push_mouse(int dx, int dy, int wheel, uint8_t buttons);
+    // The same for a device that knows its position: 0..kPositionMax across the screen.
+    constexpr int kPositionMax = 0xFFFF;
+    void push_mouse_position(int x, int y, int wheel, uint8_t buttons);
 }

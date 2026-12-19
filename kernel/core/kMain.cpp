@@ -21,6 +21,7 @@
 #include "console/kConsole.h"
 #include "console/kPrompt.h"
 #include "drivers/input/kInput.h"
+#include "drivers/input/kMouse.h"
 #include "drivers/timer/kTimer.h"
 #include "lib/kString.h"
 
@@ -157,7 +158,8 @@ void kernel_main(const kernel::BootInfo& boot) {
     bool keyboard, mouse;
     input::init(&keyboard, &mouse);
     p.print("Keyboard: %s\n", keyboard ? "PS/2, IRQ 1" : "not found");
-    p.print("Mouse: %s\n", mouse ? "PS/2, IRQ 12" : "not found");
+    p.print("Mouse: %s\n", !mouse ? "not found" : input::mouse_is_absolute() ?
+            "PS/2, IRQ 12, absolute positions from the hypervisor" : "PS/2, IRQ 12");
 
     console::init(*g_Framebuffer);
     p.print("Console: %dx%d characters\n", console::columns(), console::rows());

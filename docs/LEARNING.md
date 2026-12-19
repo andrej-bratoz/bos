@@ -860,6 +860,11 @@ queue, so a click and a key press stay in order. Consecutive movements are added
 up in the newest entry; because the IRQ changes an entry that's already queued, the
 reader takes entries out with interrupts off.
 
+**Absolute positions.** A PS/2 mouse only reports movement, so in a virtual
+machine our pointer and the host's drift apart. `kMouse.cpp` therefore asks
+the hypervisor for real positions through the VMware "backdoor" port (`kVmware.h`),
+which QEMU also has. IRQ 12 is then only the signal that something is waiting.
+
 **Scancodes** are key positions, not characters. In set 1, bit 7 means
 "released", and `E0` is a prefix for keys added after the original PC keyboard
 (arrows, right Ctrl). Shift state and layout are the kernel's job.

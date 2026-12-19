@@ -14,7 +14,8 @@ namespace {
         uint8_t scancode;       // keyboard
         uint8_t buttons;        // mouse: held after this entry
         bool    plain_move;     // mouse: no button changed and no wheel
-        int     dx, dy, wheel;
+        bool    absolute;       // mouse: x, y are a position (0..kPositionMax), not a movement
+        int     x, y, wheel;
     };
 
     constexpr uint32_t kQueueSize = 256;        // power of two
@@ -42,21 +43,48 @@ namespace {
         return true;
     }
 
+    void push_mouse_entry(RawInput raw) {
+        raw.is_mouse = true;
+        raw.plain_move = raw.buttons == g_queued_buttons && raw.wheel == 0;
+        g_queued_buttons = raw.buttons;
+        // Merge movement into the newest entry if that is only movement too. So a
+        // program that doesn't read events can't get its queue flooded, and a
+        // slow one doesn't lag behind the pointer.
+        if (raw.plain_move && g_head != g_tail) {
+            RawInput& newest = g_queue[(g_head - 1) % kQueueSize];
+            if (newest.is_mouse && newest.plain_move && newest.absolute == raw.absolute) {
+                newest.x = raw.absolute ? raw.x : newest.x + raw.x;
+                newest.y = raw.absolute ? raw.y : newest.y + raw.y;
+                return;
+            }
+        }
+        push(raw);
+    }
+
     // ---- decoder state, used only by poll() ------------------------------------
 
     int      g_width = 1, g_height = 1;
     int      g_x, g_y;
     uint8_t  g_buttons;
     RawInput g_mouse;                           // what is left to report of one entry
+    bool     g_moved = true;                    // its position has been handled
 
     int clamp(int v, int max) { return v < 0 ? 0 : v > max ? max : v; }
 
     // One raw entry can hold several events: movement, then buttons, then wheel.
     bool next_mouse_event(bos_event* e) {
-        if (g_mouse.dx || g_mouse.dy) {
-            int x = clamp(g_x + g_mouse.dx, g_width - 1);
-            int y = clamp(g_y + g_mouse.dy, g_height - 1);
-            g_mouse.dx = g_mouse.dy = 0;
+        if (!g_moved) {
+            g_moved = true;
+            int x = g_mouse.x, y = g_mouse.y;
+            if (g_mouse.absolute) {
+                x = (x * (g_width - 1) + input::kPositionMax / 2) / input::kPositionMax;
+                y = (y * (g_height - 1) + input::kPositionMax / 2) / input::kPositionMax;
+            } else {
+                x += g_x;
+                y += g_y;
+            }
+            x = clamp(x, g_width - 1);
+            y = clamp(y, g_height - 1);
             if (x != g_x || y != g_y) {         // not just pushing against the edge
                 g_x = x;
                 g_y = y;
@@ -100,10 +128,12 @@ namespace kernel::input {
                 RawInput raw;
                 if (!pop(&raw))
                     return false;
-                if (raw.is_mouse)
+                if (raw.is_mouse) {
                     g_mouse = raw;
-                else
+                    g_moved = false;
+                } else {
                     found = keyboard_decode(raw.scancode, out);
+                }
             }
             if (found) {
                 out->x = g_x;
@@ -168,19 +198,21 @@ namespace kernel::input {
     }
 
     void push_mouse(int dx, int dy, int wheel, uint8_t buttons) {
-        bool plain = buttons == g_queued_buttons && wheel == 0;
-        g_queued_buttons = buttons;
-        // Add movement to the newest entry if that is only movement too. So a
-        // program that doesn't read events can't get its queue flooded, and a
-        // slow one doesn't lag behind the pointer.
-        if (plain && g_head != g_tail) {
-            RawInput& newest = g_queue[(g_head - 1) % kQueueSize];
-            if (newest.is_mouse && newest.plain_move) {
-                newest.dx += dx;
-                newest.dy += dy;
-                return;
-            }
-        }
-        push({ true, 0, buttons, plain, dx, dy, wheel });
+        RawInput raw = {};
+        raw.buttons = buttons;
+        raw.x = dx;
+        raw.y = dy;
+        raw.wheel = wheel;
+        push_mouse_entry(raw);
+    }
+
+    void push_mouse_position(int x, int y, int wheel, uint8_t buttons) {
+        RawInput raw = {};
+        raw.absolute = true;
+        raw.buttons = buttons;
+        raw.x = x;
+        raw.y = y;
+        raw.wheel = wheel;
+        push_mouse_entry(raw);
     }
 }
