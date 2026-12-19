@@ -5,8 +5,6 @@
 #include "boot/limine.h"
 #include "boot/BootInfo.h"
 
-namespace {
-
 __attribute__((used, section(".limine_requests")))
 volatile uint64_t limine_base_revision[] = LIMINE_BASE_REVISION(6);
 
@@ -67,8 +65,6 @@ extern "C" void (*__init_array_start[])();
 extern "C" void (*__init_array_end[])();
 
 kernel::BootInfo g_boot;   // in .bss, outlives bootloader-reclaimable memory
-
-} // namespace
 
 extern "C" [[noreturn]] void kernel_main_bootstrap() {
     if (!LIMINE_BASE_REVISION_SUPPORTED(limine_base_revision))
