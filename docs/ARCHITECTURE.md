@@ -7,7 +7,7 @@ Unlike DOS, every program runs in **ring 3** behind a system-call boundary. The
 directory layout is meant to keep that boundary clean from the start.
 
 For explanations of the code that already exists (and what to read about
-it), see [LEARNING.md](LEARNING.md).
+it), see [LEARNING.md](LEARNING.md). To write programs, see [PROGRAMS.md](PROGRAMS.md).
 
 ## Layers
 
@@ -51,20 +51,21 @@ bos/
 │   │   ├── video/           raw framebuffer only: pointer, pitch, size, format
 │   │   ├── input/           PS/2 keyboard -> key events (mouse: future)
 │   │   └── timer/           PIT timer: ticks, sleep
-│   ├── mm/        (future)  physical frame allocator, virtual memory, kernel heap
-│   ├── fs/        (future)  VFS layer + FAT12/16/32
-│   ├── proc/      (future)  process struct, ELF loader, enter/leave ring 3, scheduler
-│   ├── syscall/   (future)  syscall table + handlers (numbers come from include/bos)
+│   ├── mm/                  physical frame allocator, virtual memory, kernel heap
+│   ├── fs/                  block device interface, RAM disk, read-only FAT16
+│   ├── proc/                running program, ELF loader (scheduler: future)
+│   ├── syscall/             syscall table + handlers (numbers come from include/bos)
 │   ├── console/             text console on the framebuffer (the "DOS" screen), built-in prompt
 │   ├── gfx/                 Color, Rect, Surface/Bitmap, Graphics (drawing + text), fonts/
 │   │                        (moves to common/ once userland needs the same drawing code)
 │   └── gui/       (future)  window manager: windows, z-order, decorations, focus,
 │                            message queues, compositing to the framebuffer
-├── user/          (future)  ring 3, never includes anything from kernel/
+├── disk/                    files copied to the BinkOS disk as they are
+├── user/                    ring 3, never includes anything from kernel/
 │   ├── crt/                 crt0 (_start -> main -> exit syscall)
 │   ├── libc/                minimal libc on top of syscalls
-│   ├── libgui/              CreateWindow / GetMessage / Invalidate / drawing helpers
-│   ├── shell/               the COMMAND.COM equivalent (console, later also in a window)
+│   ├── libgui/    (future)  CreateWindow / GetMessage / Invalidate / drawing helpers
+│   ├── shell/     (future)  the COMMAND.COM equivalent (console, later also in a window)
 │   └── apps/<name>/         one folder per program
 ├── tools/                   host-side helpers (e.g. psf2cpp.py: console font -> C++ table)
 └── docs/
@@ -220,10 +221,11 @@ Each step should boot and show something before you move on.
 
 **Phase 2: DOS with ring 3**
 
-5. FAT, read-only, from a Limine module (ramdisk).
-6. ELF loader, `syscall`/`sysret`, first syscalls: `exit`, `read`, `write`,
-   `open`, `close`, `exec`.
-7. `user/crt` + `user/libc`; userland build with its own flags and linker script.
+5. ✅ FAT16, read-only, from a Limine module (ramdisk): `fs/`.
+6. ✅ ELF loader, system calls through `int 0x80`: `exit`, `read`, `write`,
+   `open`, `close`, `sbrk`, `sleep_ms`, `uptime_ms`. Still open: `exec` (needed by the shell).
+   `syscall`/`sysret` would be faster and can replace `int 0x80` later inside `libc`.
+7. ✅ `user/crt` + `user/libc`; userland build with its own flags and linker script.
 8. Shell that runs one program at a time and waits for it to exit.
 
 **Phase 3: multitasking (needed for more than one window)**

@@ -67,10 +67,21 @@ namespace {
     uint32_t g_head;                            // next write, IRQ only
     uint32_t g_tail;                            // next read, consumer only
 
+    volatile bool g_interrupt;                  // Ctrl+C was pressed
+    bool g_irq_ctrl;                            // Ctrl is down, as seen by the IRQ
+
+    void watch_for_interrupt(uint8_t code) {
+        if ((code & 0x7F) == 0x1D)              // Ctrl, left or right
+            g_irq_ctrl = !(code & 0x80);
+        else if (code == 0x2E && g_irq_ctrl)    // C
+            g_interrupt = true;
+    }
+
     void on_key_irq() {
         if (!(inb(kStatusPort) & kStatusOutputFull))
             return;
         uint8_t code = inb(kDataPort);          // must be read, or no more IRQs come
+        watch_for_interrupt(code);
         uint32_t head = g_head;
         if (head - __atomic_load_n(&g_tail, __ATOMIC_ACQUIRE) == kQueueSize)
             return;                             // full: drop the key
@@ -202,6 +213,20 @@ namespace kernel::input {
             if (decode(queue_pop(), out))
                 return true;
         return false;
+    }
+
+    void keyboard_flush() {
+        KeyEvent event;
+        while (keyboard_poll(&event))           // decode them, to keep track of Shift etc.
+            ;
+    }
+
+    bool interrupt_pending() { return g_interrupt; }
+
+    bool take_interrupt() {
+        bool was = g_interrupt;
+        g_interrupt = false;
+        return was;
     }
 
     KeyEvent keyboard_read() {

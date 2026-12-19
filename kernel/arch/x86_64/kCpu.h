@@ -8,9 +8,12 @@ namespace kernel::arch {
     constexpr uint64_t kCr4La57         = 1ull << 12;   // 5-level paging active
 
     inline uint64_t read_cr0()  { uint64_t v; __asm__ volatile ("mov %%cr0, %0" : "=r"(v)); return v; }
+    // After a page fault: the address that was accessed.
+    inline uint64_t read_cr2()  { uint64_t v; __asm__ volatile ("mov %%cr2, %0" : "=r"(v)); return v; }
     inline uint64_t read_cr3()  { uint64_t v; __asm__ volatile ("mov %%cr3, %0" : "=r"(v)); return v; }
     inline uint64_t read_cr4()  { uint64_t v; __asm__ volatile ("mov %%cr4, %0" : "=r"(v)); return v; }
     inline void write_cr0(uint64_t v) { __asm__ volatile ("mov %0, %%cr0" : : "r"(v) : "memory"); }
+    inline void write_cr4(uint64_t v) { __asm__ volatile ("mov %0, %%cr4" : : "r"(v) : "memory"); }
     // Loading CR3 switches to another set of page tables (and flushes the TLB).
     inline void write_cr3(uint64_t v) { __asm__ volatile ("mov %0, %%cr3" : : "r"(v) : "memory"); }
 

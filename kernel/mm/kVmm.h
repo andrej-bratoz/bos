@@ -30,6 +30,13 @@ namespace kernel::mm {
     // Look up which physical address `virt` maps to. False if not mapped.
     bool vmm_translate(uint64_t virt, uint64_t* phys_out);
 
+    // May ring 3 read (or write) all of [virt, virt+size)? The kernel must ask
+    // before touching any pointer that came from a program.
+    bool vmm_user_accessible(uint64_t virt, uint64_t size, bool write);
+
+    // Unmap the whole lower half and free its page tables AND the mapped frames.
+    void vmm_destroy_user();
+
     // Make device registers at `phys` accessible (uncached) and return a pointer
     // to them. They appear at the same place as RAM does: phys + HHDM offset.
     void* vmm_map_mmio(uint64_t phys, uint64_t size);

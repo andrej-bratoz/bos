@@ -37,6 +37,10 @@ namespace kernel {
         uint64_t kernel_phys_base;
         uint64_t kernel_virt_base;  // = 0xffffffff80000000 (see linker.ld)
 
+        // the disk image (Limine module), null if there is none
+        const void* disk_image;
+        uint64_t    disk_size;
+
         // physical memory
         uint64_t  hhdm_offset;      // virt = phys + hhdm_offset
         static constexpr size_t kMaxRegions = 128;

@@ -76,11 +76,13 @@ namespace kernel::console {
         KERNEL_PANIC_ON(!g_screen, "no memory for the console");
         g_cols = (int)fb.width() / g_screen->font().width;
         g_rows = (int)fb.height() / g_screen->font().height;
-        g_cells = (Cell*)mm::kmalloc(sizeof(Cell) * g_cols * g_rows);
-        KERNEL_PANIC_ON(!g_cells, "no memory for the console");
+        Cell* cells = (Cell*)mm::kmalloc(sizeof(Cell) * g_cols * g_rows);
+        KERNEL_PANIC_ON(!cells, "no memory for the console");
+        g_cells = cells;
         clear();
     }
 
+    bool ready()  { return g_cells != nullptr; }
     int columns() { return g_cols; }
     int rows()    { return g_rows; }
 
@@ -110,6 +112,11 @@ namespace kernel::console {
         va_start(ap, fmt);
         vformat(putc, fmt, ap);
         va_end(ap);
+    }
+
+    void fresh_line() {
+        if (g_col != 0)
+            putc('\n');
     }
 
     void set_color(Color fg, Color bg) {

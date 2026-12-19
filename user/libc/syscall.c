@@ -1,0 +1,45 @@
+#include <bos.h>
+#include <bos/syscall.h>
+#include <errno.h>
+#include <unistd.h>
+
+int errno;
+
+static long syscall3(long number, long a, long b, long c) {
+    long result;
+    __asm__ volatile ("int %1"
+                      : "=a"(result)
+                      : "i"(BOS_SYSCALL_VECTOR), "a"(number), "D"(a), "S"(b), "d"(c)
+                      : "memory");
+    return result;
+}
+
+/* Turns the kernel's -BOS_E... into the C convention. */
+static long check(long result) {
+    if (result < 0) {
+        errno = (int)-result;
+        return -1;
+    }
+    return result;
+}
+
+ssize_t read(int fd, void* buffer, size_t size)        { return check(syscall3(BOS_SYS_READ, fd, (long)buffer, (long)size)); }
+ssize_t write(int fd, const void* buffer, size_t size) { return check(syscall3(BOS_SYS_WRITE, fd, (long)buffer, (long)size)); }
+int open(const char* path, int flags)                  { (void)flags; return (int)check(syscall3(BOS_SYS_OPEN, (long)path, 0, 0)); }
+int close(int fd)                                      { return (int)check(syscall3(BOS_SYS_CLOSE, fd, 0, 0)); }
+
+void* sbrk(intptr_t grow) {
+    if (grow < 0) {
+        errno = EINVAL;
+        return (void*)-1;
+    }
+    return (void*)check(syscall3(BOS_SYS_SBRK, grow, 0, 0));
+}
+
+void _exit(int code) {
+    syscall3(BOS_SYS_EXIT, code, 0, 0);
+    __builtin_unreachable();
+}
+
+void     sleep_ms(uint64_t ms) { syscall3(BOS_SYS_SLEEP_MS, (long)ms, 0, 0); }
+uint64_t uptime_ms(void)       { return (uint64_t)syscall3(BOS_SYS_UPTIME_MS, 0, 0, 0); }

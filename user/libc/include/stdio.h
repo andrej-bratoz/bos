@@ -1,0 +1,45 @@
+#pragma once
+#include <stdarg.h>
+#include <stddef.h>
+
+#define EOF (-1)
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Reading is buffered. Writing isn't: everything appears immediately. */
+typedef struct FILE FILE;
+extern FILE* const stdin;
+extern FILE* const stdout;
+extern FILE* const stderr;
+
+/* %d %i %u %x %X %o %c %s %p %f %%, with width, precision, '-', '0', '+',
+   '*' and the length modifiers h, l, ll, z. */
+int printf(const char* format, ...) __attribute__((format(printf, 1, 2)));
+int fprintf(FILE* f, const char* format, ...) __attribute__((format(printf, 2, 3)));
+int snprintf(char* out, size_t size, const char* format, ...) __attribute__((format(printf, 3, 4)));
+int vprintf(const char* format, va_list args);
+int vfprintf(FILE* f, const char* format, va_list args);
+int vsnprintf(char* out, size_t size, const char* format, va_list args);
+
+int putchar(int c);
+int puts(const char* s);
+int fputc(int c, FILE* f);
+int fputs(const char* s, FILE* f);
+size_t fwrite(const void* data, size_t size, size_t count, FILE* f);
+
+FILE*  fopen(const char* path, const char* mode);   /* only "r" and "rb" */
+int    fclose(FILE* f);
+int    getchar(void);
+int    fgetc(FILE* f);
+char*  fgets(char* out, int size, FILE* f);         /* keeps the '\n' */
+size_t fread(void* out, size_t size, size_t count, FILE* f);
+int    feof(FILE* f);
+int    ferror(FILE* f);
+
+void perror(const char* what);
+
+#ifdef __cplusplus
+}
+#endif

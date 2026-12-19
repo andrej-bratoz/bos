@@ -1,12 +1,17 @@
 #include "console/kPrompt.h"
 #include <stddef.h>
+#include <bos/error.h>
 #include "console/kConsole.h"
+#include "console/kLineInput.h"
 #include "drivers/input/kKeyboard.h"
 #include "drivers/timer/kTimer.h"
+#include "fs/kFat.h"
 #include "gfx/kDemo.h"
+#include "lib/kString.h"
 #include "mm/kHeap.h"
 #include "mm/kMemory.h"
 #include "mm/kPmm.h"
+#include "proc/kProcess.h"
 
 extern kernel::Framebuffer* g_Framebuffer;
 
@@ -16,38 +21,23 @@ namespace {
 
     constexpr size_t kMaxLine = 128;
 
-    // Reads one line with echo. Returns without the newline, always terminated.
-    void read_line(char (&line)[kMaxLine]) {
-        size_t length = 0;
+    // Splits a line into words, in place. Returns how many there are, or -1
+    // if there are more than fit.
+    int split(char* line, const char* (&words)[proc::kMaxArgs]) {
+        int count = 0;
         for (;;) {
-            input::KeyEvent e = input::keyboard_read();
-            if (!e.pressed)
-                continue;
-            if (e.key == input::Key::Enter) {
-                console::putc('\n');
-                line[length] = '\0';
-                return;
-            }
-            if (e.key == input::Key::Backspace && length > 0) {
-                length--;
-                print("\b \b");
-            } else if (e.key == input::Key::Char && !e.ctrl && !e.alt && length < kMaxLine - 1) {
-                line[length++] = e.ch;
-                console::putc(e.ch);
-            }
+            while (*line == ' ')
+                line++;
+            if (!*line)
+                return count;
+            if (count == proc::kMaxArgs)
+                return -1;
+            words[count++] = line;
+            while (*line && *line != ' ')
+                line++;
+            if (*line)
+                *line++ = '\0';
         }
-    }
-
-    // Strips surrounding spaces in place.
-    char* trim(char* s) {
-        while (*s == ' ')
-            s++;
-        char* end = s;
-        for (char* c = s; *c; c++)
-            if (*c != ' ')
-                end = c + 1;
-        *end = '\0';
-        return s;
     }
 
     char lower(char c) { return c >= 'A' && c <= 'Z' ? c + ('a' - 'A') : c; }
@@ -60,9 +50,20 @@ namespace {
         return lower(*a) == lower(*b);
     }
 
-    void cmd_help();
+    const char* error_text(int error) {
+        switch (-error) {
+        case BOS_ENOENT:  return "not found";
+        case BOS_EIO:     return "disk error";
+        case BOS_ENOEXEC: return "not a valid program";
+        case BOS_ENOMEM:  return "out of memory";
+        case BOS_EISDIR:  return "is a directory";
+        default:          return "error";
+        }
+    }
 
-    void cmd_mem() {
+    void cmd_help(const char* arg);
+
+    void cmd_mem(const char*) {
         auto heap = mm::heap_stats();
         print("Physical: %lu KiB free of %lu KiB\n",
               mm::pmm_free_page_count() * mm::kPageSize / 1024,
@@ -71,46 +72,118 @@ namespace {
               heap.used_bytes, heap.free_bytes, heap.blocks);
     }
 
-    void cmd_ticks() {
+    void cmd_ticks(const char*) {
         uint64_t ms = timer::uptime_ms();
         print("%lu ticks at %u Hz, up %lu.%02lu s\n",
               timer::ticks(), timer::kHz, ms / 1000, ms % 1000 / 10);
     }
 
-    void cmd_demo() {
+    void cmd_demo(const char*) {
         gfx::draw_demo(*g_Framebuffer);
         while (!input::keyboard_read().pressed)
             ;
         console::redraw();
     }
 
+    void cmd_clear(const char*) { console::clear(); }
+
+    void print_entry(const fs::FileInfo& f) {
+        // pad the name by hand: our printf can't left-align
+        print("%s", f.name);
+        for (size_t i = strlen(f.name); i < 14; i++)
+            console::putc(' ');
+        if (f.directory)
+            print("     <DIR>\n");
+        else
+            print("%10u\n", f.size);
+    }
+
+    void cmd_dir(const char* path) {
+        fs::FileInfo info;
+        int error = fs::find(path, &info);
+        if (!error && !info.directory)
+            print_entry(info);
+        else if (!error)
+            error = fs::list(info, print_entry);
+        if (error)
+            print("%s: %s\n", path, error_text(error));
+    }
+
+    void cmd_type(const char* path) {
+        fs::File file;
+        int64_t n = fs::open(path, &file);
+        char buffer[512];
+        if (n == 0) {
+            while ((n = fs::read(&file, buffer, sizeof(buffer))) > 0)
+                for (int64_t i = 0; i < n; i++)
+                    if (buffer[i] != '\r')
+                        console::putc(buffer[i]);
+        }
+        console::fresh_line();
+        if (n < 0)
+            print("%s: %s\n", path, error_text((int)n));
+    }
+
     struct Command {
         const char* name;
         const char* help;
-        void (*run)();
+        void (*run)(const char* arg);     // first argument, "" if none
     };
 
     const Command kCommands[] = {
         { "help",  "list the commands",                  cmd_help },
+        { "dir",   "list files: dir [folder]",           cmd_dir },
+        { "type",  "print a text file: type <file>",     cmd_type },
         { "mem",   "show memory use",                    cmd_mem },
         { "ticks", "show timer ticks and uptime",        cmd_ticks },
-        { "clear", "clear the screen",                   console::clear },
+        { "clear", "clear the screen",                   cmd_clear },
         { "demo",  "graphics test, any key to go back",  cmd_demo },
     };
 
-    void cmd_help() {
+    void cmd_help(const char*) {
         for (const Command& c : kCommands)
             print("%s\t%s\n", c.name, c.help);
+        print("Anything else runs a program from the disk: 'hello a b' starts HELLO.ELF.\n");
     }
 
-    void execute(const char* name) {
+    void run_program(int argc, const char* const* argv) {
+        // "hello" -> "hello.ELF", unless there is an extension already
+        char path[kMaxLine + 4];
+        size_t length = strlen(argv[0]);
+        memcpy(path, argv[0], length + 1);
+        bool has_dot = false;
+        for (size_t i = 0; i < length; i++)
+            has_dot |= path[i] == '.';
+        if (!has_dot)
+            memcpy(path + length, ".ELF", 5);
+
+        int result;
+        if (!proc::run(path, argc, argv, &result)) {
+            if (result == -BOS_ENOENT)
+                print("Unknown command or program '%s'. Try 'help' or 'dir'.\n", argv[0]);
+            else
+                print("%s: %s\n", path, error_text(result));
+            return;
+        }
+        console::fresh_line();
+        if (result != 0 && result != proc::kExitKilled && result != proc::kExitInterrupted)
+            print("(exit code %d)\n", result);
+    }
+
+    void execute(char* line) {
+        const char* words[proc::kMaxArgs];
+        int count = split(line, words);
+        if (count < 0)
+            print("Too many arguments.\n");
+        if (count <= 0)
+            return;
         for (const Command& c : kCommands) {
-            if (equals_ignore_case(name, c.name)) {
-                c.run();
+            if (equals_ignore_case(words[0], c.name)) {
+                c.run(count > 1 ? words[1] : "");
                 return;
             }
         }
-        print("Unknown command '%s'. Try 'help'.\n", name);
+        run_program(count, words);
     }
 }
 
@@ -119,10 +192,10 @@ namespace kernel::console {
         char line[kMaxLine];
         for (;;) {
             print("> ");
-            read_line(line);
-            char* command = trim(line);
-            if (*command)
-                execute(command);
+            if (read_line(line, sizeof(line)) < 0)
+                print("^C\n");
+            else
+                execute(line);
         }
     }
 }

@@ -6,6 +6,10 @@
 #include "arch/x86_64/kPic.h"
 #include "arch/x86_64/kIrq.h"
 #include "arch/x86_64/kApic.h"
+#include "arch/x86_64/kUser.h"
+#include "fs/kFat.h"
+#include "fs/kRamDisk.h"
+#include "syscall/kSyscall.h"
 #include "mm/kPmm.h"
 #include "mm/kVmm.h"
 #include "mm/kHeap.h"
@@ -156,6 +160,15 @@ void kernel_main(const kernel::BootInfo& boot) {
     console::init(*g_Framebuffer);
     p.print("Console: %dx%d characters\n", console::columns(), console::rows());
 
+    arch::user_init();
+    syscall::init();
+
+    bool disk = false;
+    if (boot.disk_image) {
+        p.print("Disk: %lu KiB image\n", boot.disk_size / 1024);
+        disk = fs::mount(*new fs::RamDisk(boot.disk_image, boot.disk_size));
+    }
+
     p.print("Free memory: %lu MiB\n", mm::pmm_free_page_count() * mm::kPageSize / (1024 * 1024));
     p.print("Boot complete.\n");
 
@@ -175,6 +188,9 @@ void kernel_main(const kernel::BootInfo& boot) {
                    mm::pmm_free_page_count() * mm::kPageSize / (1024 * 1024));
     if (!keyboard)
         console::print("No keyboard found.\n");
+
+    if (!disk)
+        console::print("No disk found.\n");
 
     // Never returns. It sleeps in hlt whenever there is no key to handle.
     console::run_prompt();

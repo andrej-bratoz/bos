@@ -15,7 +15,7 @@ This file is the textbook for what has already been built. Add to it as you go.
 Writing an explanation down is the best test of whether you understand it.
 
 **Coming from Windows application development?** Read
-[chapter 14](#14-windows--binkos-a-rosetta-stone) first. It maps the Win32
+[chapter 15](#15-windows--binkos-a-rosetta-stone) first. It maps the Win32
 concepts you know (`VirtualAlloc`, access violations, `GetMessage`, IRQLs) to
 the mechanisms underneath them, and to where they live in BinkOS.
 
@@ -37,8 +37,9 @@ the mechanisms underneath them, and to where they live in BinkOS.
 11. [Hardware interrupts: the 8259 PIC](#11-hardware-interrupts-the-8259-pic)
 12. [Paging: our own page tables](#12-paging-our-own-page-tables)
 13. [Timer, keyboard and console](#13-timer-keyboard-and-console)
-14. [Windows ↔ BinkOS: a Rosetta stone](#14-windows--binkos-a-rosetta-stone)
-15. [General reading list](#15-general-reading-list)
+14. [Programs: disk, ELF and ring 3](#14-programs-disk-elf-and-ring-3)
+15. [Windows ↔ BinkOS: a Rosetta stone](#15-windows--binkos-a-rosetta-stone)
+16. [General reading list](#16-general-reading-list)
 
 ---
 
@@ -883,11 +884,66 @@ cells that changed.
 - OSDev wiki: **"Programmable Interval Timer"**, **"I8042 PS/2 Controller"**, **"PS/2 Keyboard"**
 
 ### What's next
-Phase 2 of the roadmap: a FAT ramdisk, then the ELF loader and ring 3.
+Chapter 14: a FAT ramdisk, then the ELF loader and ring 3.
 
 ---
 
-## 14. Windows ↔ BinkOS: a Rosetta stone
+## 14. Programs: disk, ELF and ring 3
+
+How to *write* programs is in [PROGRAMS.md](PROGRAMS.md). This is how they run.
+
+### Concepts
+
+**From host to kernel.** `make` builds `_build/disk.img`, a FAT16 image, with
+`mtools`. Limine loads it into RAM as a *module* and tells the kernel where it
+is. The FAT code only sees a `BlockDevice`, so a disk driver can replace it.
+
+**FAT** is an array with one 16-bit number per cluster (here 2 KiB): the number
+of the file's next cluster. A directory entry holds the name, the size and the
+first cluster. Reading a file means following the chain.
+
+**ELF.** The loader only looks at the *program headers*: "put these file bytes
+at this address with these permissions". `mem_size` larger than `file_size`
+means the rest is zero, which is how `.bss` takes no space in the file.
+
+**Entering ring 3.** No instruction calls into a lower privilege level. But
+`iretq` returns to whatever level the saved `CS` says, so `user_enter` builds
+the frame of an interrupt that never happened and "returns" from it.
+
+**Coming back.** Only interrupts lead to ring 0. The CPU then takes the kernel
+stack from the TSS (`rsp0`), because the program's stack can't be trusted. A
+system call is `int 0x80`, whose gate is the only one ring 3 may use. `exit`
+drops that stack and continues where `user_enter` was called, like `longjmp`.
+
+**Never trust a pointer.** The kernel *can* write to its own memory, so
+`read(0, kernel_address, n)` would do it for the program. Every pointer goes
+through `vmm_user_accessible` first.
+
+**Crashes and Ctrl+C.** An exception whose saved `CS` is ring 3 ends the program
+instead of panicking. Ctrl+C sets a flag in the keyboard IRQ, and it's checked on
+every way back to ring 3. The timer interrupts even `for (;;);`, so that
+always happens within 10 ms.
+
+### In the code
+- `kernel/fs/kFat.cpp`, `kernel/proc/kElf.cpp`, `kernel/proc/kProcess.cpp`
+- `kernel/arch/x86_64/kUserEnter.S`: the way in and the way out
+- `kernel/syscall/kSyscall.cpp`, `include/bos/syscall.h`, `user/libc/syscall.c`: both sides of a system call
+
+### Try it
+- In a program, write to address 0, call `cli`, or read `0xffffffff80000000`. Each ends differently.
+- `readelf -l _build/user/HELLO.ELF` shows what the loader sees.
+- `mdir -i _build/disk.img ::` lists the disk from the host.
+
+### Further reading
+- OSDev wiki: **"FAT"**, **"ELF"**, **"Getting to Ring 3"**, **"System Calls"**
+- OSTEP: **"Mechanism: Limited Direct Execution"**
+
+### What's next
+`exec` and a shell in ring 3, then phase 3: several processes at once.
+
+---
+
+## 15. Windows ↔ BinkOS: a Rosetta stone
 
 If you've written Win32 code (`user32`, `shell32`, COM), you've used every
 mechanism in this document, from the *outside*. Windows hides them behind
@@ -926,9 +982,9 @@ APIs; BinkOS builds them from the inside. This chapter connects the two.
 
 | Windows | Underneath / in BinkOS |
 |---|---|
-| `ntdll.dll` `Nt*` functions | Small stubs that load a number into `rax` and execute `syscall`. BinkOS: `int 0x80` stubs in `user/libc` (planned). |
+| `ntdll.dll` `Nt*` functions | Small stubs that load a number into `rax` and execute `syscall`. BinkOS: `int 0x80` stubs in `user/libc/syscall.c`. |
 | `HANDLE` | An index into the process's table of kernel objects (planned) |
-| PE executable (`.exe`) | ELF executable, loaded by the kernel's ELF loader (planned) |
+| PE executable (`.exe`) | ELF executable, loaded by the kernel's ELF loader (`proc/kElf.cpp`) |
 | `win32k.sys` | `kernel/gui`: windows, z-order, input routing, drawing (planned; see ARCHITECTURE.md) |
 | `GetMessage` / `DispatchMessage` | `gui_get_message()`: blocks until the kernel puts a message in the process's queue (planned) |
 | What happens under `GetMessage` when a key is pressed | keyboard → PIC/APIC → IDT → keyboard IRQ handler → queue → scheduler wakes the waiting thread → `gui_get_message` returns. That's roadmap phases 1–4, bottom to top. |
@@ -959,7 +1015,7 @@ nobody memorises them.
 
 ---
 
-## 15. General reading list
+## 16. General reading list
 
 The main references, roughly in order of usefulness for this project:
 
@@ -971,4 +1027,4 @@ The main references, roughly in order of usefulness for this project:
 6. **AMD64 Architecture Programmer's Manual, Vol. 2**, the same material, often explained more clearly.
 7. **Limine `PROTOCOL.md`**: our bootloader's interface.
 8. **System V AMD64 ABI**: calling convention, which registers are saved by whom, stack alignment.
-9. **Windows Internals, 7th edition**: if you know Windows from the application side, the best bridge to the kernel side (chapter 14).
+9. **Windows Internals, 7th edition**: if you know Windows from the application side, the best bridge to the kernel side (chapter 15).

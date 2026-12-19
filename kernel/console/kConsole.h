@@ -7,6 +7,8 @@
 namespace kernel::console {
     void init(const Framebuffer& fb);   // needs the heap; clears the screen
 
+    bool ready();                       // init() is done
+
     int columns();
     int rows();
 
@@ -14,6 +16,8 @@ namespace kernel::console {
     void putc(char c);
     __attribute__((format(printf, 1, 2)))
     void print(const char* fmt, ...);
+
+    void fresh_line();                  // newline unless already at the start of a line
 
     void set_color(gfx::Color fg, gfx::Color bg);   // for text printed from now on
     void clear();

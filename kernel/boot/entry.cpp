@@ -36,6 +36,15 @@ volatile limine_executable_address_request kernel_address_request = {
     .response = NULL
 };
 
+__attribute__((used, section(".limine_requests")))
+volatile limine_module_request module_request = {
+    .id = LIMINE_MODULE_REQUEST_ID,
+    .revision = 0,
+    .response = NULL,
+    .internal_module_count = 0,
+    .internal_modules = NULL
+};
+
 __attribute__((used, section(".limine_requests_start")))
 volatile uint64_t limine_requests_start_marker[] = LIMINE_REQUESTS_START_MARKER;
 
@@ -96,6 +105,13 @@ extern "C" [[noreturn]] void kernel_main_bootstrap() {
     g_boot.kernel_virt_base = kernel_address_request.response->virtual_base;
 
     g_boot.hhdm_offset = hhdm_request.response->offset;
+
+    // Optional: the only module in limine.conf is the disk image.
+    if (module_request.response != NULL && module_request.response->module_count > 0) {
+        limine_file* disk = module_request.response->modules[0];
+        g_boot.disk_image = disk->address;
+        g_boot.disk_size  = disk->size;
+    }
 
     limine_memmap_response* mm = memmap_request.response;
     size_t n = 0;

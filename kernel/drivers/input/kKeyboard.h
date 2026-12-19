@@ -24,5 +24,10 @@ namespace kernel::input {
     bool keyboard_init();
 
     bool     keyboard_poll(KeyEvent* out);  // false if nothing is waiting
+    void     keyboard_flush();              // drop everything that is waiting
     KeyEvent keyboard_read();               // sleeps until there is an event
+
+    // Ctrl+C, noticed as soon as the key is pressed, even if nobody reads keys.
+    bool interrupt_pending();
+    bool take_interrupt();                  // returns it and resets it
 }

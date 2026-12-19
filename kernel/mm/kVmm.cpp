@@ -67,6 +67,24 @@ namespace {
         return &table[table_index(virt, level)];
     }
 
+    // Free a table in the lower half and everything below it.
+    void free_table(uint64_t table_phys, int level) {
+        uint64_t* table = table_at(table_phys);
+        for (int i = 0; i < 512; i++) {
+            if (!(table[i] & kPtePresent))
+                continue;
+            uint64_t phys = table[i] & kPteAddressMask;
+            if (level == 1) {
+                pmm_free_page(phys);
+            } else {
+                KERNEL_PANIC_ON(table[i] & kPteHuge, "vmm: huge page in user memory");
+                free_table(phys, level - 1);
+            }
+        }
+        pmm_free_page(table_phys);
+        g_table_pages--;
+    }
+
     void flush(uint64_t virt) {
         if (g_active)
             invlpg(virt);
@@ -149,6 +167,31 @@ namespace kernel::mm {
             }
             virt += kPageSize4K;
         }
+    }
+
+    bool vmm_user_accessible(uint64_t virt, uint64_t size, bool write) {
+        constexpr uint64_t kLowerHalfEnd = 1ull << 47;
+        if (virt > kLowerHalfEnd || size > kLowerHalfEnd - virt)
+            return false;
+        uint64_t needed = kPtePresent | kPteUser | (write ? kPteWritable : 0);
+        uint64_t end = virt + size;
+        for (uint64_t page = align_down(virt, kPageSize4K); size && page < end; page += kPageSize4K) {
+            uint64_t* entry = walk(page, 1, false, false);
+            if (!entry || (*entry & needed) != needed)
+                return false;
+        }
+        return true;
+    }
+
+    void vmm_destroy_user() {
+        uint64_t* root = table_at(g_root);
+        for (int i = 0; i < 256; i++) {
+            if (root[i] & kPtePresent) {
+                free_table(root[i] & kPteAddressMask, 3);
+                root[i] = 0;
+            }
+        }
+        write_cr3(g_root);      // forget all cached translations
     }
 
     void* vmm_map_mmio(uint64_t phys, uint64_t size) {
