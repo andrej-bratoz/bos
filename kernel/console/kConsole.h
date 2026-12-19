@@ -21,5 +21,8 @@ namespace kernel::console {
 
     void set_color(gfx::Color fg, gfx::Color bg);   // for text printed from now on
     void clear();
+    // Hidden: text is still recorded, but nothing is drawn, because someone
+    // else owns the screen. Showing it again repaints everything.
+    void set_visible(bool visible);
     void redraw();      // repaint everything, after something else drew on the screen
 }

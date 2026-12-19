@@ -43,14 +43,53 @@ result is shown as `(exit code N)`. **Ctrl+C** ends a running program.
 | `stdlib.h` | `malloc` family, `exit`, `atoi`, `strtol`, `rand` |
 | `string.h`, `ctype.h`, `errno.h`, `limits.h` | the usual basics |
 | `unistd.h` | raw `read`, `write`, `open`, `close`, `sbrk` |
-| `bos.h` | `sleep_ms`, `uptime_ms` |
+| `bos.h` | `sleep_ms`, `uptime_ms`, `map_framebuffer`, `get_event` |
 | `stdint.h`, `stddef.h`, `stdbool.h`, `stdarg.h` | from the compiler |
 
 C++ works without exceptions, RTTI and the standard library. Destructors of
 global objects don't run at exit. `double` and SSE work, but there's no `math.h` yet.
 
-Not there yet: writing files, `fseek`, reading single keys without Enter,
-graphics, and starting a program from a program. The stack is 256 KiB.
+Not there yet: writing files, `fseek`, and starting a program from a program. The stack is 256 KiB.
+
+## Drawing on the screen
+
+`map_framebuffer` puts the real framebuffer into your program's memory:
+
+```c
+struct bos_framebuffer fb;
+if (map_framebuffer(&fb) != 0)
+    return 1;
+uint32_t* row = (uint32_t*)((char*)fb.pixels + y * fb.pitch);   // pitch is in bytes
+row[x] = (r << fb.red_shift) | (g << fb.green_shift) | (b << fb.blue_shift);
+```
+
+- The text console is hidden until your program ends, then repainted. Until
+  then `printf` only shows up on serial, which is handy for debugging.
+- Draw into a `malloc`ed back buffer and copy it over when a frame is complete.
+  Drawing directly flickers, and reading the framebuffer is very slow on real hardware.
+- `user/apps/windows` is a complete example: overlapping windows
+  you can raise, drag and switch with Tab.
+
+## Keyboard and mouse events
+
+```c
+struct bos_event e;
+while (get_event(&e, -1) == 1) {            // -1 = wait, 0 = just check, 20 = wait up to 20 ms
+    if (e.type == BOS_EVENT_KEY_DOWN && e.key == BOS_KEY_ESCAPE) break;
+    if (e.type == BOS_EVENT_KEY_DOWN && e.key == BOS_KEY_CHAR)   type_char(e.ch);
+    if (e.type == BOS_EVENT_MOUSE_DOWN && e.button == BOS_BUTTON_LEFT) click(e.x, e.y);
+}
+```
+
+All types, keys and fields are in `include/bos/event.h`.
+
+- `x`, `y` and `buttons` are valid in **every** event. The pointer starts in the
+  centre of the screen and can't leave it. Drawing it is up to you.
+- Handle everything that's waiting before you redraw (see `windows`), or a slow
+  program falls behind the mouse.
+- The first event is usually the Enter key being released, from starting the program.
+- Ctrl+C still ends the program, so you can't use it as a shortcut yet.
+- In QEMU, click into the window to give it the mouse; Ctrl+Alt+G lets go.
 
 ## When it crashes
 

@@ -18,6 +18,8 @@ namespace {
         case BOS_SYS_SBRK:      return proc::sys_sbrk(a);
         case BOS_SYS_SLEEP_MS:  return proc::sys_sleep_ms(a);
         case BOS_SYS_UPTIME_MS: return timer::uptime_ms();
+        case BOS_SYS_MAP_FRAMEBUFFER: return proc::sys_map_framebuffer(a);
+        case BOS_SYS_GET_EVENT: return proc::sys_get_event(a, (int)b);
         default:                return -BOS_ENOSYS;
         }
     }

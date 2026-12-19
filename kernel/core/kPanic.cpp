@@ -11,6 +11,7 @@ namespace {
         kernel::debug::kSerialPutc(c);
         if (!g_in_console && kernel::console::ready()) {
             g_in_console = true;
+            kernel::console::set_visible(true);     // take the screen back from a program
             kernel::console::putc(c);
             g_in_console = false;
         }

@@ -27,6 +27,17 @@ namespace kernel::arch {
         return flags & (1u << 9);
     }
 
+    // Keeps hardware interrupts out while it exists, then restores the old state.
+    class InterruptsOff {
+    public:
+        InterruptsOff() : m_were_on(interrupts_enabled()) { __asm__ volatile ("cli" : : : "memory"); }
+        ~InterruptsOff() { if (m_were_on) __asm__ volatile ("sti" : : : "memory"); }
+        InterruptsOff(const InterruptsOff&) = delete;
+        InterruptsOff& operator=(const InterruptsOff&) = delete;
+    private:
+        bool m_were_on;
+    };
+
     // Model-specific registers
     constexpr uint32_t kMsrApicBase = 0x1B;
     constexpr uint32_t kMsrEfer     = 0xC0000080;

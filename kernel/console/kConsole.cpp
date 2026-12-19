@@ -22,18 +22,23 @@ namespace {
     Cell* g_cells;              // what is on screen, row by row
     int   g_cols, g_rows;
     int   g_col, g_row;         // cursor, always inside the grid
+    bool  g_visible = true;
     Color g_fg = gfx::colors::Face, g_bg = gfx::colors::Black;
 
     Cell& cell(int col, int row) { return g_cells[row * g_cols + col]; }
     Cell  blank() { return { ' ', g_fg, g_bg }; }
 
     void draw_cell(int col, int row) {
+        if (!g_visible)
+            return;
         const gfx::Font& f = g_screen->font();
         const Cell& c = cell(col, row);
         g_screen->draw_char(col * f.width, row * f.height, (unsigned char)c.ch, c.fg, c.bg);
     }
 
     void draw_cursor() {
+        if (!g_visible)
+            return;
         const gfx::Font& f = g_screen->font();
         g_screen->fill_rect({ g_col * f.width, (g_row + 1) * f.height - kCursorHeight,
                               f.width, kCursorHeight }, g_fg);
@@ -131,7 +136,16 @@ namespace kernel::console {
         redraw();
     }
 
+    void set_visible(bool visible) {
+        if (visible == g_visible)
+            return;
+        g_visible = visible;
+        redraw();
+    }
+
     void redraw() {
+        if (!g_visible)
+            return;
         g_screen->clear(g_bg);          // also covers the edges outside the grid
         for (int row = 0; row < g_rows; row++)
             for (int col = 0; col < g_cols; col++)

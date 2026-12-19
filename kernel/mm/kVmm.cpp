@@ -176,7 +176,9 @@ namespace kernel::mm {
         uint64_t needed = kPtePresent | kPteUser | (write ? kPteWritable : 0);
         uint64_t end = virt + size;
         for (uint64_t page = align_down(virt, kPageSize4K); size && page < end; page += kPageSize4K) {
-            uint64_t* entry = walk(page, 1, false, false);
+            uint64_t* entry = walk(page, 2, false, false);
+            if (entry && !(*entry & kPteHuge))      // the framebuffer may use 2 MiB pages
+                entry = walk(page, 1, false, false);
             if (!entry || (*entry & needed) != needed)
                 return false;
         }

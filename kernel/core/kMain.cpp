@@ -20,7 +20,7 @@
 #include "core/kPanic.h"
 #include "console/kConsole.h"
 #include "console/kPrompt.h"
-#include "drivers/input/kKeyboard.h"
+#include "drivers/input/kInput.h"
 #include "drivers/timer/kTimer.h"
 #include "lib/kString.h"
 
@@ -154,8 +154,10 @@ void kernel_main(const kernel::BootInfo& boot) {
     timer::sleep_ms(50);
     p.print("Timer: %u Hz, %lu ticks during a 50 ms sleep\n", timer::kHz, timer::ticks() - start);
 
-    bool keyboard = input::keyboard_init();
-    p.print("Keyboard: %s\n", keyboard ? "PS/2, IRQ 1" : "no PS/2 controller found");
+    bool keyboard, mouse;
+    input::init(&keyboard, &mouse);
+    p.print("Keyboard: %s\n", keyboard ? "PS/2, IRQ 1" : "not found");
+    p.print("Mouse: %s\n", mouse ? "PS/2, IRQ 12" : "not found");
 
     console::init(*g_Framebuffer);
     p.print("Console: %dx%d characters\n", console::columns(), console::rows());

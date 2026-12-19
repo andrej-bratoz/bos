@@ -1,13 +1,16 @@
 #include "proc/kProcess.h"
 #include <bos/error.h>
+#include <bos/event.h>
+#include <bos/framebuffer.h>
 #include <bos/syscall.h>
 #include "arch/x86_64/kCpu.h"
 #include "arch/x86_64/kUser.h"
 #include "console/kConsole.h"
 #include "console/kLineInput.h"
-#include "drivers/input/kKeyboard.h"
+#include "drivers/input/kInput.h"
 #include "drivers/serial/kSerial.h"
 #include "drivers/timer/kTimer.h"
+#include "drivers/video/kFramebuffer.h"
 #include "fs/kFat.h"
 #include "lib/kString.h"
 #include "mm/kHeap.h"
@@ -15,6 +18,8 @@
 #include "mm/kPmm.h"
 #include "mm/kVmm.h"
 #include "proc/kElf.h"
+
+extern kernel::Framebuffer* g_Framebuffer;
 
 namespace {
     using namespace kernel;
@@ -36,6 +41,8 @@ namespace {
         fs::File files[kMaxFiles];
         char     line[kMaxLine];    // last line typed, handed out by read(0)
         size_t   line_length, line_position;
+        bool     reads_events;      // called get_event
+        bool     owns_screen;       // the framebuffer is mapped at kUserFramebuffer
     };
     Process g_current;
 
@@ -70,6 +77,15 @@ namespace {
         error = n < 0 ? (int)n : elf_load(data, file.info.size, image);
         mm::kfree(data);
         return error;
+    }
+
+    // The framebuffer in whole pages, as page tables need it.
+    uint64_t framebuffer_first_page() {
+        return mm::align_down(mm::virt_to_phys(g_Framebuffer->buffer()), mm::kPageSize);
+    }
+    uint64_t framebuffer_mapped_size() {
+        uint64_t end = mm::virt_to_phys(g_Framebuffer->buffer()) + g_Framebuffer->size_bytes();
+        return mm::align_up(end, mm::kPageSize) - framebuffer_first_page();
     }
 
     // Puts the strings and the argv array at the top of the stack.
@@ -128,10 +144,18 @@ namespace kernel::proc {
             *result = error;
         } else {
             g_current.heap_end = g_current.heap_mapped = image.end;
+            input::set_pointer_area(g_Framebuffer->width(), g_Framebuffer->height());
             input::take_interrupt();            // forget an old Ctrl+C
             *result = arch::user_run(image.entry, sp, argc, sp);
         }
+        // This is device memory, not RAM: it must be gone before
+        // vmm_destroy_user() frees everything that is still mapped.
+        if (g_current.owns_screen)
+            mm::vmm_unmap(kUserFramebuffer, framebuffer_mapped_size());
         mm::vmm_destroy_user();
+        console::set_visible(true);
+        if (g_current.reads_events)
+            input::flush();                     // keys meant for the program, not for the prompt
         return !error;
     }
 
@@ -149,7 +173,7 @@ namespace kernel::proc {
 
     void before_return_to_user() {
         if (input::take_interrupt()) {
-            input::keyboard_flush();            // the Ctrl+C itself is still queued
+            input::flush();                     // the Ctrl+C itself is still queued
             console::fresh_line();
             print("^C\n");
             exit(kExitInterrupted);
@@ -235,6 +259,48 @@ namespace kernel::proc {
         }
         p.heap_end = old_end + grow;
         return old_end;
+    }
+
+    int64_t sys_map_framebuffer(uint64_t out) {
+        if (!mm::vmm_user_accessible(out, sizeof(bos_framebuffer), true))
+            return -BOS_EFAULT;
+        const Framebuffer& fb = *g_Framebuffer;
+        uint64_t first = framebuffer_first_page();
+        if (!g_current.owns_screen) {
+            if (!mm::vmm_map(kUserFramebuffer, first, framebuffer_mapped_size(), mm::kMapWrite | mm::kMapUser))
+                return -BOS_ENOMEM;
+            g_current.owns_screen = true;
+            console::set_visible(false);
+        }
+        bos_framebuffer info = {};
+        info.pixels = (uint32_t*)(kUserFramebuffer + (mm::virt_to_phys(fb.buffer()) - first));
+        info.width  = fb.width();
+        info.height = fb.height();
+        info.pitch  = fb.stride();
+        info.red_shift   = fb.format().red_shift;
+        info.green_shift = fb.format().green_shift;
+        info.blue_shift  = fb.format().blue_shift;
+        memcpy((void*)out, &info, sizeof(info));
+        return 0;
+    }
+
+    int64_t sys_get_event(uint64_t out, int timeout_ms) {
+        if (!mm::vmm_user_accessible(out, sizeof(bos_event), true))
+            return -BOS_EFAULT;
+        g_current.reads_events = true;
+        uint64_t start = timer::uptime_ms();
+        for (;;) {
+            if (input::interrupt_pending())
+                return -BOS_EINTR;
+            bos_event event;
+            if (input::poll(&event)) {
+                memcpy((void*)out, &event, sizeof(event));
+                return 1;
+            }
+            if (timeout_ms >= 0 && timer::uptime_ms() - start >= (uint64_t)timeout_ms)
+                return 0;
+            input::sleep_until_input();
+        }
     }
 
     int64_t sys_sleep_ms(uint64_t ms) {

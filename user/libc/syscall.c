@@ -43,3 +43,6 @@ void _exit(int code) {
 
 void     sleep_ms(uint64_t ms) { syscall3(BOS_SYS_SLEEP_MS, (long)ms, 0, 0); }
 uint64_t uptime_ms(void)       { return (uint64_t)syscall3(BOS_SYS_UPTIME_MS, 0, 0, 0); }
+
+int map_framebuffer(struct bos_framebuffer* out) { return (int)check(syscall3(BOS_SYS_MAP_FRAMEBUFFER, (long)out, 0, 0)); }
+int get_event(struct bos_event* out, int timeout_ms)      { return (int)check(syscall3(BOS_SYS_GET_EVENT, (long)out, timeout_ms, 0)); }

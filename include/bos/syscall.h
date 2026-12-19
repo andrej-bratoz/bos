@@ -15,6 +15,8 @@
 #define BOS_SYS_SBRK       5    /* (size_t grow)                          old end of the heap    */
 #define BOS_SYS_SLEEP_MS   6    /* (uint64_t ms)                          0                      */
 #define BOS_SYS_UPTIME_MS  7    /* ()                                     ms since boot          */
+#define BOS_SYS_MAP_FRAMEBUFFER 8 /* (struct bos_framebuffer* out)       0; the console stops drawing until exit */
+#define BOS_SYS_GET_EVENT  9    /* (struct bos_event* out, int timeout_ms) 1 = event, 0 = timed out; -1 waits forever */
 
 #define BOS_STDIN   0
 #define BOS_STDOUT  1

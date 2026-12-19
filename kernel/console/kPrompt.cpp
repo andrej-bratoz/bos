@@ -3,7 +3,7 @@
 #include <bos/error.h>
 #include "console/kConsole.h"
 #include "console/kLineInput.h"
-#include "drivers/input/kKeyboard.h"
+#include "drivers/input/kInput.h"
 #include "drivers/timer/kTimer.h"
 #include "fs/kFat.h"
 #include "gfx/kDemo.h"
@@ -80,8 +80,7 @@ namespace {
 
     void cmd_demo(const char*) {
         gfx::draw_demo(*g_Framebuffer);
-        while (!input::keyboard_read().pressed)
-            ;
+        input::read_key();
         console::redraw();
     }
 

@@ -49,7 +49,7 @@ bos/
 │   ├── drivers/             hardware drivers, one folder per device class
 │   │   ├── serial/
 │   │   ├── video/           raw framebuffer only: pointer, pitch, size, format
-│   │   ├── input/           PS/2 keyboard -> key events (mouse: future)
+│   │   ├── input/           PS/2 keyboard + mouse -> one event queue
 │   │   └── timer/           PIT timer: ticks, sleep
 │   ├── mm/                  physical frame allocator, virtual memory, kernel heap
 │   ├── fs/                  block device interface, RAM disk, read-only FAT16
@@ -104,6 +104,10 @@ shared memory and preemptive scheduling before the first window appeared.
 Keeping it in the kernel only needs syscalls. The syscall ABI in
 `include/bos/gui.h` doesn't depend on where the WM lives, so it can move out of
 the kernel later without breaking apps.
+
+**Prototype in ring 3 first.** A program can map the framebuffer
+(`map_framebuffer`), so window manager code can already be written and tested as an ordinary
+program. While only one program runs at a time, it has to draw all windows itself.
 
 **Model**
 - **Window:** id, owning process, rect, title, flags, z-order, and a
@@ -199,6 +203,7 @@ the C++ compiler.
 |-----------------------------------------|---------------------------------------|
 | `0x0000_0000_0040_0000` and up          | user program image (ELF, ring 3)      |
 | `0x0000_1000_0000_0000` (example)       | window client surfaces mapped to app  |
+| `0x0000_2000_0000_0000`                 | framebuffer, if the program maps it   |
 | below `0x0000_8000_0000_0000`           | user stack, top of lower half         |
 | `0xffff_8000_0000_0000` (Limine HHDM)   | direct map of all physical memory     |
 | `0xffff_ffff_8000_0000`                 | kernel image (`-mcmodel=kernel`)      |
@@ -238,7 +243,7 @@ Each step should boot and show something before you move on.
 11. ✅ `gfx`: surfaces, lines/rects/circles/ellipses/triangles, gradients, bevels,
     blit, 8x16 Terminus font, off-screen `Bitmap` for double buffering.
     (Done early. It doesn't depend on phases 2-3.)
-12. PS/2 mouse driver + cursor.
+12. ✅ PS/2 mouse driver, `get_event` system call. The cursor is drawn by the program (see `user/apps/windows`).
 13. `gui`: windows, z-order, decorations, drag, focus, compositing of dirty areas.
 14. GUI syscalls + per-process message queues + shared client surfaces; `user/libgui`.
 15. `win` command: switches from console to desktop. Taskbar, a terminal window

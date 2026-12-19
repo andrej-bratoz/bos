@@ -10,6 +10,7 @@ namespace kernel::proc {
     constexpr uint64_t kUserImageBase  = 0x0000000000400000;
     constexpr uint64_t kUserImageEnd   = 0x0000000040000000;    // 1 GiB
     constexpr uint64_t kUserHeapEnd    = 0x0000100000000000;
+    constexpr uint64_t kUserFramebuffer = 0x0000200000000000;   // only if the program asks
     constexpr uint64_t kUserStackTop   = 0x00007FFFFFFF0000;
     constexpr uint64_t kUserStackSize  = 256 * 1024;
 
@@ -32,6 +33,8 @@ namespace kernel::proc {
     int64_t sys_close(int fd);
     int64_t sys_sbrk(uint64_t grow);
     int64_t sys_sleep_ms(uint64_t ms);
+    int64_t sys_map_framebuffer(uint64_t out);
+    int64_t sys_get_event(uint64_t out, int timeout_ms);
 
     // Map zeroed pages the program may access. 0 or -BOS_ENOMEM / -BOS_ENOEXEC (overlap).
     int user_alloc(uint64_t virt, uint64_t size, uint32_t map_flags);

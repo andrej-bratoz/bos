@@ -852,16 +852,20 @@ time around. Divisor 11932 gives 100 Hz. `sleep_ms` is just `hlt` in a loop
 until enough ticks have passed.
 
 **Keyboard: two halves.** The IRQ handler reads one byte from port `0x60` into
-a ring buffer and returns. `keyboard_poll` decodes it later, outside the
-interrupt. The ring needs no lock: the IRQ only writes the head, the reader
-only writes the tail.
+a queue and returns. `input::poll` decodes it later, outside the interrupt.
+
+**The mouse** hangs on the same controller (IRQ 12) and sends packets of 3 bytes,
+or 4 with a wheel: buttons, then relative x and y. Keyboard and mouse share one
+queue, so a click and a key press stay in order. Consecutive movements are added
+up in the newest entry; because the IRQ changes an entry that's already queued, the
+reader takes entries out with interrupts off.
 
 **Scancodes** are key positions, not characters. In set 1, bit 7 means
 "released", and `E0` is a prefix for keys added after the original PC keyboard
 (arrows, right Ctrl). Shift state and layout are the kernel's job.
 
 **The lost wakeup.** "Queue empty? then `hlt`" has a hole: a key arriving
-between the two is slept through. So `keyboard_read` checks with interrupts off
+between the two is slept through. So `sleep_until_input` checks with interrupts off
 and then runs `sti; hlt`. `sti` takes effect one instruction late, so nothing
 can get in between. The scheduler's blocking calls will face the same problem.
 
@@ -871,14 +875,14 @@ cells that changed.
 
 ### In the code
 - `kernel/arch/x86_64/kApic.cpp`, `kIrq.cpp`, `kPic.cpp` (`pic_check_spurious`)
-- `kernel/drivers/timer/kTimer.cpp`, `kernel/drivers/input/kKeyboard.cpp`
+- `kernel/drivers/timer/kTimer.cpp`, `kernel/drivers/input/`: `kPs2` (controller), `kKeyboard`, `kMouse`, `kInput` (queue and events)
 - `kernel/console/kConsole.cpp`, and `kPrompt.cpp` with the command table
 - `kernel/lib/kStdIO.cpp`: `vformat`, the printf core shared by serial and console
 
 ### Try it
 - Add a command to `kCommands` in `kPrompt.cpp`, for example one that calls `sleep_ms`.
 - Remove the `pic_send_eoi` call in `kIrq.cpp`. The boot hangs in the first `sleep_ms`, after a single tick.
-- Print the raw bytes in `keyboard_poll` and press an arrow key, then Pause.
+- Print the raw bytes in `keyboard_decode` and press an arrow key, then Pause.
 
 ### Further reading
 - OSDev wiki: **"Programmable Interval Timer"**, **"I8042 PS/2 Controller"**, **"PS/2 Keyboard"**
