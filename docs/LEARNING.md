@@ -15,7 +15,7 @@ This file is the textbook for what has already been built. Add to it as you go.
 Writing an explanation down is the best test of whether you understand it.
 
 **Coming from Windows application development?** Read
-[chapter 13](#13-windows--binkos-a-rosetta-stone) first. It maps the Win32
+[chapter 14](#14-windows--binkos-a-rosetta-stone) first. It maps the Win32
 concepts you know (`VirtualAlloc`, access violations, `GetMessage`, IRQLs) to
 the mechanisms underneath them, and to where they live in BinkOS.
 
@@ -36,8 +36,9 @@ the mechanisms underneath them, and to where they live in BinkOS.
 10. [Debugging toolkit](#10-debugging-toolkit)
 11. [Hardware interrupts: the 8259 PIC](#11-hardware-interrupts-the-8259-pic)
 12. [Paging: our own page tables](#12-paging-our-own-page-tables)
-13. [Windows ↔ BinkOS: a Rosetta stone](#13-windows--binkos-a-rosetta-stone)
-14. [General reading list](#14-general-reading-list)
+13. [Timer, keyboard and console](#13-timer-keyboard-and-console)
+14. [Windows ↔ BinkOS: a Rosetta stone](#14-windows--binkos-a-rosetta-stone)
+15. [General reading list](#15-general-reading-list)
 
 ---
 
@@ -552,7 +553,7 @@ array, using the font's Unicode table to put glyphs in Latin-1 order.
 - `kernel/gfx/kColor.h`, `kRect.h`, `kSurface.h`: the basic types
 - `kernel/gfx/kGraphics.cpp`: read `span` → `fill_rect` → `draw_line` → `ellipse` → `fill_triangle` → `blit` → `glyph`
 - `kernel/gfx/kFont.h`, `gfx/fonts/`: the font
-- `kernel/core/kMain.cpp`: `draw_demo()`
+- `kernel/gfx/kDemo.cpp`: `draw_demo()` (type `demo` at the prompt)
 
 ### Try it
 - Draw directly to `Surface::wrap(fb)` instead of the back buffer. Do you see it build up?
@@ -670,13 +671,13 @@ of that switch is masking the PIC completely.
 ### In the code
 - `kernel/arch/x86_64/io.h`: `io_wait()`
 - `kernel/arch/x86_64/kPic.h/.cpp`: `pic_init` (the ICW sequence), `pic_mask`, `pic_unmask`, `pic_send_eoi`, `pic_get_mask`
-- `kernel/core/kMain.cpp`: `pic_init()`, `sti`, and the `hlt` idle loop at the end
+- `kernel/core/kMain.cpp`: `pic_init()` and `sti`
 
 ### Try it
 - The boot log prints `mask ffff`: all 16 IRQs masked. Unmask one and print the mask again.
-- Run QEMU with `-d int -D qemu.log`. After our `int3` (`v=03`), there should be no more interrupts. The CPU is idle with interrupts on.
-- In the QEMU monitor: `info pic` and `info lapic`. Find the masked `LVT0` yourself.
-- (After paging) unmask IRQ 0 without installing a handler. The timer tick should panic as `exception 32: Unhandled interrupt`. Vector 32 proves the remap worked; vector 8 would mean it didn't.
+- Run QEMU with `-d int -D qemu.log`. After our `int3` (`v=03`), you should see only timer ticks (`v=20`) and key presses (`v=21`).
+- In the QEMU monitor: `info pic` and `info lapic`. `LVT0` is unmasked now. The boot log shows its value before and after.
+- Comment out `irq_init()`, so IRQs have no handler. The timer tick should panic as `exception 32: Unhandled interrupt`. Vector 32 proves the remap worked; vector 8 would mean it didn't.
 
 ### Further reading
 - OSDev wiki: **"8259 PIC"** (the ICW sequence, spurious IRQs), **"Interrupts"**, **"APIC"**, **"IOAPIC"**
@@ -774,8 +775,8 @@ straight to the device. So:
 - it must be **uncached** (`Cache Disable` + `Write-Through`), otherwise the CPU could serve a read from its cache or delay a write;
 - pointers to it must be **`volatile`**, otherwise the *compiler* could do the same.
 
-Since the page tables exist now, `kernel_main` reads the APIC's `LVT0`
-register and prints `00018700 (masked)`, the same value `info lapic`
+Since the page tables exist now, `lapic_enable_pic` can read the APIC's `LVT0`
+register. It first prints the old value, `00018700` (masked), the same value `info lapic`
 showed in chapter 11.
 
 **What's still missing** (on purpose, for later steps):
@@ -789,7 +790,7 @@ showed in chapter 11.
 - `kernel/arch/x86_64/kCpu.h`: `read_cr3`/`write_cr3`, `invlpg`, `rdmsr`/`wrmsr`, `cpuid`
 - `kernel/mm/kVmm.h/.cpp`: `walk` (the core), `vmm_map`, `vmm_unmap`, `vmm_translate`, `vmm_map_mmio`, `vmm_init` (the five numbered steps)
 - `kernel/linker.ld`: `__text_start`, `__rodata_start`, `__data_start`, ...
-- `kernel/core/kMain.cpp`: `vmm_init(boot)` and the Local APIC read
+- `kernel/core/kMain.cpp`: `vmm_init(boot)`; the Local APIC access is in `kernel/arch/x86_64/kApic.cpp`
 
 ### Try it
 Each of these should end in a page fault panic. Read the error code bits
@@ -827,12 +828,66 @@ More:
 - AMD64 APM Vol. 2: "Page Translation and Protection"
 
 ### What's next
-Roadmap step 4, continued from chapter 11: unmask `LVT0` so the PIC's
-interrupts reach the CPU, then the PIT timer, the keyboard and the text console.
+Chapter 13: unmask `LVT0` so the PIC's interrupts reach the CPU, then the PIT
+timer, the keyboard and the text console.
 
 ---
 
-## 13. Windows ↔ BinkOS: a Rosetta stone
+## 13. Timer, keyboard and console
+
+### Concepts
+
+**Opening the path.** `lapic_enable_pic` sets `LVT0` to unmasked `ExtINT`. The
+APIC must be software-enabled first (bit 8 of its spurious-interrupt register),
+because the mask bits are stuck at 1 while it's disabled.
+
+**One entry point for all IRQs.** Drivers call `irq_enable(irq, handler)`.
+`kIrq.cpp` calls the handler and sends the EOI, so a driver can't forget it. It
+also filters *spurious* IRQs 7 and 15: the line went quiet before the PIC could
+say who it was, and such an interrupt must not get a normal EOI.
+
+**The PIT** counts down from a divisor at 1,193,182 Hz and raises IRQ 0 each
+time around. Divisor 11932 gives 100 Hz. `sleep_ms` is just `hlt` in a loop
+until enough ticks have passed.
+
+**Keyboard: two halves.** The IRQ handler reads one byte from port `0x60` into
+a ring buffer and returns. `keyboard_poll` decodes it later, outside the
+interrupt. The ring needs no lock: the IRQ only writes the head, the reader
+only writes the tail.
+
+**Scancodes** are key positions, not characters. In set 1, bit 7 means
+"released", and `E0` is a prefix for keys added after the original PC keyboard
+(arrows, right Ctrl). Shift state and layout are the kernel's job.
+
+**The lost wakeup.** "Queue empty? then `hlt`" has a hole: a key arriving
+between the two is slept through. So `keyboard_read` checks with interrupts off
+and then runs `sti; hlt`. `sti` takes effect one instruction late, so nothing
+can get in between. The scheduler's blocking calls will face the same problem.
+
+**The console** keeps a grid of cells in RAM and never reads the framebuffer,
+which is very slow to read. Scrolling shifts the grid and redraws only the
+cells that changed.
+
+### In the code
+- `kernel/arch/x86_64/kApic.cpp`, `kIrq.cpp`, `kPic.cpp` (`pic_check_spurious`)
+- `kernel/drivers/timer/kTimer.cpp`, `kernel/drivers/input/kKeyboard.cpp`
+- `kernel/console/kConsole.cpp`, and `kPrompt.cpp` with the command table
+- `kernel/lib/kStdIO.cpp`: `vformat`, the printf core shared by serial and console
+
+### Try it
+- Add a command to `kCommands` in `kPrompt.cpp`, for example one that calls `sleep_ms`.
+- Remove the `pic_send_eoi` call in `kIrq.cpp`. The boot hangs in the first `sleep_ms`, after a single tick.
+- Print the raw bytes in `keyboard_poll` and press an arrow key, then Pause.
+
+### Further reading
+- OSDev wiki: **"Programmable Interval Timer"**, **"I8042 PS/2 Controller"**, **"PS/2 Keyboard"**
+
+### What's next
+Phase 2 of the roadmap: a FAT ramdisk, then the ELF loader and ring 3.
+
+---
+
+## 14. Windows ↔ BinkOS: a Rosetta stone
 
 If you've written Win32 code (`user32`, `shell32`, COM), you've used every
 mechanism in this document, from the *outside*. Windows hides them behind
@@ -860,8 +915,8 @@ APIs; BinkOS builds them from the inside. This chapter connects the two.
 |---|---|
 | Blue screen / `KeBugCheckEx` | `kPanic` and the exception dump (chapters 5, 8) |
 | HAL (`hal.dll`) | `kernel/arch/x86_64/`: the CPU and chipset specific part |
-| Interrupt Service Routine (ISR) | A handler registered with `idt_set_handler` |
-| DPC (Deferred Procedure Call) | The "keep handlers tiny" rule: the IRQ handler only queues work, and the rest runs later outside interrupt context (chapter 11; planned with the keyboard) |
+| Interrupt Service Routine (ISR) | A handler registered with `irq_enable` |
+| DPC (Deferred Procedure Call) | The "keep handlers tiny" rule: the IRQ handler only queues work, and the rest runs later outside interrupt context (the keyboard's scancode queue, chapter 13) |
 | IRQL `PASSIVE_LEVEL` | Normal kernel code, interrupts on (`sti`) |
 | IRQL `DISPATCH_LEVEL` | Scheduler switching disabled (planned) |
 | IRQL `DIRQL` / `HIGH_LEVEL` | Inside an interrupt handler: the interrupt gate cleared `IF`, so no other interrupt can come in |
@@ -904,7 +959,7 @@ nobody memorises them.
 
 ---
 
-## 14. General reading list
+## 15. General reading list
 
 The main references, roughly in order of usefulness for this project:
 
@@ -916,4 +971,4 @@ The main references, roughly in order of usefulness for this project:
 6. **AMD64 Architecture Programmer's Manual, Vol. 2**, the same material, often explained more clearly.
 7. **Limine `PROTOCOL.md`**: our bootloader's interface.
 8. **System V AMD64 ABI**: calling convention, which registers are saved by whom, stack alignment.
-9. **Windows Internals, 7th edition**: if you know Windows from the application side, the best bridge to the kernel side (chapter 13).
+9. **Windows Internals, 7th edition**: if you know Windows from the application side, the best bridge to the kernel side (chapter 14).

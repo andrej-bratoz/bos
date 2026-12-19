@@ -16,5 +16,9 @@ namespace kernel::arch {
     void pic_unmask(uint8_t irq);       // start delivering this IRQ
     void pic_send_eoi(uint8_t irq);     // "done handling", required after every IRQ
 
+    // True if this IRQ is a glitch: the line dropped before the PIC could report
+    // it. Only IRQ 7 and 15 can be. Sends whatever EOI is needed in that case.
+    bool pic_check_spurious(uint8_t irq);
+
     uint16_t pic_get_mask();            // bit n set = IRQ n masked
 }

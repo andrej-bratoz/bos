@@ -1,0 +1,135 @@
+#include "console/kConsole.h"
+#include <stdarg.h>
+#include "core/kPanic.h"
+#include "gfx/kGraphics.h"
+#include "lib/kStdIO.h"
+#include "mm/kHeap.h"
+
+namespace {
+    using namespace kernel;
+    using gfx::Color;
+
+    struct Cell {
+        char  ch = ' ';
+        Color fg, bg;
+        bool operator==(const Cell&) const = default;
+    };
+
+    constexpr int kTabWidth     = 8;
+    constexpr int kCursorHeight = 2;
+
+    gfx::Graphics* g_screen;
+    Cell* g_cells;              // what is on screen, row by row
+    int   g_cols, g_rows;
+    int   g_col, g_row;         // cursor, always inside the grid
+    Color g_fg = gfx::colors::Face, g_bg = gfx::colors::Black;
+
+    Cell& cell(int col, int row) { return g_cells[row * g_cols + col]; }
+    Cell  blank() { return { ' ', g_fg, g_bg }; }
+
+    void draw_cell(int col, int row) {
+        const gfx::Font& f = g_screen->font();
+        const Cell& c = cell(col, row);
+        g_screen->draw_char(col * f.width, row * f.height, (unsigned char)c.ch, c.fg, c.bg);
+    }
+
+    void draw_cursor() {
+        const gfx::Font& f = g_screen->font();
+        g_screen->fill_rect({ g_col * f.width, (g_row + 1) * f.height - kCursorHeight,
+                              f.width, kCursorHeight }, g_fg);
+    }
+
+    // Moves every line up by one. Compares with what is already on screen and
+    // only redraws cells that change: the framebuffer is slow to write and
+    // very slow to read, so never copy from it.
+    void scroll() {
+        for (int row = 0; row < g_rows; row++) {
+            for (int col = 0; col < g_cols; col++) {
+                Cell next = row + 1 < g_rows ? cell(col, row + 1) : blank();
+                if (cell(col, row) == next)
+                    continue;
+                cell(col, row) = next;
+                draw_cell(col, row);
+            }
+        }
+    }
+
+    void new_line() {
+        g_col = 0;
+        if (g_row + 1 < g_rows)
+            g_row++;
+        else
+            scroll();
+    }
+
+    void put_visible(char c) {
+        cell(g_col, g_row) = { c, g_fg, g_bg };
+        draw_cell(g_col, g_row);
+        if (++g_col == g_cols)
+            new_line();
+    }
+}
+
+namespace kernel::console {
+    void init(const Framebuffer& fb) {
+        g_screen = new gfx::Graphics(gfx::Surface::wrap(fb));
+        KERNEL_PANIC_ON(!g_screen, "no memory for the console");
+        g_cols = (int)fb.width() / g_screen->font().width;
+        g_rows = (int)fb.height() / g_screen->font().height;
+        g_cells = (Cell*)mm::kmalloc(sizeof(Cell) * g_cols * g_rows);
+        KERNEL_PANIC_ON(!g_cells, "no memory for the console");
+        clear();
+    }
+
+    int columns() { return g_cols; }
+    int rows()    { return g_rows; }
+
+    void putc(char c) {
+        draw_cell(g_col, g_row);        // erase the cursor
+        switch (c) {
+        case '\n': new_line(); break;
+        case '\r': g_col = 0; break;
+        case '\b':
+            if (g_col > 0) {
+                g_col--;
+            } else if (g_row > 0) {     // back over a wrapped line
+                g_row--;
+                g_col = g_cols - 1;
+            }
+            break;
+        case '\t':
+            do put_visible(' '); while (g_col % kTabWidth != 0);
+            break;
+        default: put_visible(c); break;
+        }
+        draw_cursor();
+    }
+
+    void print(const char* fmt, ...) {
+        va_list ap;
+        va_start(ap, fmt);
+        vformat(putc, fmt, ap);
+        va_end(ap);
+    }
+
+    void set_color(Color fg, Color bg) {
+        g_fg = fg;
+        g_bg = bg;
+    }
+
+    void clear() {
+        for (int i = 0; i < g_cols * g_rows; i++)
+            g_cells[i] = blank();
+        g_col = g_row = 0;
+        redraw();
+    }
+
+    void redraw() {
+        g_screen->clear(g_bg);          // also covers the edges outside the grid
+        for (int row = 0; row < g_rows; row++)
+            for (int col = 0; col < g_cols; col++)
+                if (cell(col, row) != blank())
+                    draw_cell(col, row);
+        draw_cursor();
+    }
+}

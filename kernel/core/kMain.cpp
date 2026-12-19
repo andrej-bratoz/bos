@@ -4,16 +4,20 @@
 #include "arch/x86_64/kGdt.h"
 #include "arch/x86_64/kIdt.h"
 #include "arch/x86_64/kPic.h"
+#include "arch/x86_64/kIrq.h"
+#include "arch/x86_64/kApic.h"
 #include "mm/kPmm.h"
 #include "mm/kVmm.h"
-#include "arch/x86_64/kCpu.h"
 #include "mm/kHeap.h"
 #include "mm/kMemory.h"
 #include "lib/kStdIO.h"
 #include "drivers/serial/kSerial.h"
 #include "drivers/video/kFramebuffer.h"
 #include "core/kPanic.h"
-#include "gfx/kGraphics.h"
+#include "console/kConsole.h"
+#include "console/kPrompt.h"
+#include "drivers/input/kKeyboard.h"
+#include "drivers/timer/kTimer.h"
 #include "lib/kString.h"
 
 kernel::Framebuffer* g_Framebuffer;
@@ -25,80 +29,6 @@ namespace {
     void on_breakpoint(arch::InterruptFrame* f) {
         debug::SerialPrinter p;
         p.print("IDT: breakpoint at rip=%016lx, resuming\n", f->rip);
-    }
-
-    // Exercises the drawing API: a small desktop with a window and a taskbar,
-    // rendered off-screen and then copied to the framebuffer in one blit.
-    void draw_demo(const Framebuffer& fb) {
-        using namespace gfx;
-        Bitmap back(fb.width(), fb.height(), fb.format());
-        KERNEL_PANIC_ON(!back.valid(), "no memory for the back buffer");
-        Graphics g(back.surface());
-        const int W = fb.width(), H = fb.height();
-
-        g.clear(colors::Desktop);
-
-        // window frame + title bar
-        Rect win = { 120, 80, 560, 500 };
-        g.fill_rect(win, colors::Face);
-        g.draw_bevel(win, true);
-        Rect title = { win.x + 3, win.y + 3, win.w - 6, 20 };
-        g.fill_gradient(title, colors::TitleActive, colors::TitleActive2, true);
-        g.draw_text(title.x + 6, title.y + 2, "BinkOS Graphics Test", colors::TitleText);
-
-        // close button
-        Rect close = { title.right() - 18, title.y + 2, 16, 16 };
-        g.fill_rect(close, colors::Face);
-        g.draw_bevel(close, true);
-        g.draw_line(close.x + 4, close.y + 4, close.right() - 5, close.bottom() - 5, colors::Black);
-        g.draw_line(close.right() - 5, close.y + 4, close.x + 4, close.bottom() - 5, colors::Black);
-
-        // sunken client area, clipped so nothing leaks onto the frame
-        Rect client = { win.x + 6, title.bottom() + 4, win.w - 12, win.bottom() - title.bottom() - 10 };
-        g.draw_bevel(client, false);
-        Rect inner = client.inset(2);
-        g.fill_rect(inner, colors::Window);
-        g.set_clip(inner);
-
-        const int ox = inner.x, oy = inner.y;
-        g.draw_text(ox + 10, oy + 8, "Lines, rects, circles, ellipses, triangles,\n"
-                                     "gradients, bevels, blits and Latin-1 text: \xe9\xe8\xfc\xdf\xe7", colors::WindowText);
-
-        for (int i = 0; i <= 10; i++)
-            g.draw_line(ox + 10, oy + 50, ox + 10 + i * 14, oy + 190, Color::lerp(colors::Red, colors::Blue, i * 25));
-
-        g.draw_rect({ ox + 170, oy + 50, 80, 60 }, colors::Black);
-        g.fill_rect({ ox + 180, oy + 60, 60, 40 }, colors::Green);
-        g.draw_circle(ox + 310, oy + 80, 30, colors::Black);
-        g.fill_circle(ox + 400, oy + 80, 30, colors::Red);
-        g.fill_ellipse(ox + 480, oy + 150, 50, 25, colors::Yellow);
-        g.draw_ellipse(ox + 480, oy + 150, 50, 25, colors::Black);
-        g.fill_triangle({ ox + 180, oy + 190 }, { ox + 240, oy + 130 }, { ox + 300, oy + 200 }, colors::Magenta);
-        g.draw_triangle({ ox + 320, oy + 200 }, { ox + 360, oy + 130 }, { ox + 400, oy + 200 }, colors::Blue);
-
-        // a raised and a pressed button
-        Rect ok = { ox + 10, oy + 220, 80, 26 }, cancel = { ox + 100, oy + 220, 80, 26 };
-        g.fill_rect(ok, colors::Face);      g.draw_bevel(ok, true);
-        g.fill_rect(cancel, colors::Face);  g.draw_bevel(cancel, false);
-        g.draw_text(ok.x + (ok.w - g.text_width("OK")) / 2, ok.y + 5, "OK", colors::Black);
-        g.draw_text(cancel.x + (cancel.w - g.text_width("Cancel")) / 2 + 1, cancel.y + 6, "Cancel", colors::Black);
-
-        // clipping test: this circle is cut off by the client area
-        g.fill_circle(inner.right() - 10, inner.bottom() - 10, 60, colors::Cyan);
-        g.reset_clip();
-
-        // taskbar with a start button
-        Rect bar = { 0, H - 28, W, 28 };
-        g.fill_rect(bar, colors::Face);
-        g.draw_hline(0, bar.y, W, colors::Light);
-        g.draw_hline(0, bar.y + 1, W, colors::Highlight);
-        Rect start = { 2, bar.y + 4, 64, 22 };
-        g.draw_bevel(start, true);
-        g.draw_text(start.x + 12, start.y + 3, "Start", colors::Black);
-        g.draw_text(W - 60, bar.y + 6, "12:00", colors::Black);
-
-        Graphics screen(Surface::wrap(fb));
-        screen.blit(back.surface(), 0, 0);
     }
 
     // Shows how a mapping is built, by walking the page tables for one address
@@ -185,6 +115,7 @@ void kernel_main(const kernel::BootInfo& boot) {
     __asm__ volatile ("int3");
 
     arch::pic_init();
+    arch::irq_init();
     p.print("PIC: IRQs remapped to vectors %u-%u, mask %04x\n",
             arch::kPicVectorBase, arch::kPicVectorBase + 15, arch::pic_get_mask());
 
@@ -195,16 +126,7 @@ void kernel_main(const kernel::BootInfo& boot) {
     mm::pmm_init(boot);
     mm::vmm_init(boot);
 
-    // Paging test: device registers (MMIO) are now reachable. The Local APIC
-    // sits between the PIC and the CPU; LVT0 is the input the PIC is wired to.
-    {
-        uint64_t apic_phys = arch::rdmsr(arch::kMsrApicBase) & 0x000FFFFFFFFFF000ull;
-        volatile uint32_t* lapic = (volatile uint32_t*)mm::vmm_map_mmio(apic_phys, 4096);
-        uint32_t lvt0 = lapic[0x350 / 4];
-        p.print("Local APIC: phys %lx, id %u, version %x, LVT0 %08x (%s)\n",
-                apic_phys, lapic[0x20 / 4] >> 24, lapic[0x30 / 4] & 0xFF, lvt0,
-                (lvt0 & (1u << 16)) ? "masked" : "unmasked");
-    }
+    arch::lapic_enable_pic();
 
     paging_demo();
 
@@ -223,11 +145,19 @@ void kernel_main(const kernel::BootInfo& boot) {
             format.red_size, format.red_shift, format.green_size, format.green_shift,
             format.blue_size, format.blue_shift);
 
-    draw_demo(*g_Framebuffer);
-    p.print("Graphics: demo drawn\n");
+    timer::init();
+    uint64_t start = timer::ticks();
+    timer::sleep_ms(50);
+    p.print("Timer: %u Hz, %lu ticks during a 50 ms sleep\n", timer::kHz, timer::ticks() - start);
+
+    bool keyboard = input::keyboard_init();
+    p.print("Keyboard: %s\n", keyboard ? "PS/2, IRQ 1" : "no PS/2 controller found");
+
+    console::init(*g_Framebuffer);
+    p.print("Console: %dx%d characters\n", console::columns(), console::rows());
 
     p.print("Free memory: %lu MiB\n", mm::pmm_free_page_count() * mm::kPageSize / (1024 * 1024));
-    p.print("Boot complete, idling.\n");
+    p.print("Boot complete.\n");
 
 
     kstd::string s("hello world");
@@ -241,7 +171,11 @@ void kernel_main(const kernel::BootInfo& boot) {
     s = kstd::string("Hello ") + "world!";
     p.print("std=%s, len=%d\n", s.c_str(), s.length());
 
-    // Idle loop: hlt sleeps until the next interrupt, handles it, then sleeps again.
-    for (;;)
-        __asm__ volatile ("hlt");
+    console::print("BinkOS v0.1\n%lu MiB free. Type 'help' for a list of commands.\n\n",
+                   mm::pmm_free_page_count() * mm::kPageSize / (1024 * 1024));
+    if (!keyboard)
+        console::print("No keyboard found.\n");
+
+    // Never returns. It sleeps in hlt whenever there is no key to handle.
+    console::run_prompt();
 }

@@ -59,6 +59,22 @@ namespace kstd {
         memcpy(m_memory, othr.m_memory, m_size);
     }
 
+    string::string(string&& othr) : m_size(othr.m_size), m_memory(othr.m_memory) {
+        othr.m_size = 0;
+        othr.m_memory = nullptr;
+    }
+
+    string& string::operator=(string othr) {
+        // Swap buffers; othr's destructor frees our old one.
+        int size = m_size;
+        char* memory = m_memory;
+        m_size = othr.m_size;
+        m_memory = othr.m_memory;
+        othr.m_size = size;
+        othr.m_memory = memory;
+        return *this;
+    }
+
     string::~string() {
         if(m_memory) delete [] m_memory;
         m_size = 0;
@@ -93,5 +109,5 @@ namespace kstd {
         return m_memory[value];
     }
 
-    const char* string::c_str() const { return m_memory; }
+    const char* string::c_str() const { return m_memory ? m_memory : ""; }
 };

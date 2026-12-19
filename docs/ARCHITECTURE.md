@@ -49,13 +49,13 @@ bos/
 │   ├── drivers/             hardware drivers, one folder per device class
 │   │   ├── serial/
 │   │   ├── video/           raw framebuffer only: pointer, pitch, size, format
-│   │   ├── input/ (future)  PS/2 keyboard + mouse -> input event queue
-│   │   └── timer/ (future)  PIT/APIC timer, ticks, sleep
+│   │   ├── input/           PS/2 keyboard -> key events (mouse: future)
+│   │   └── timer/           PIT timer: ticks, sleep
 │   ├── mm/        (future)  physical frame allocator, virtual memory, kernel heap
 │   ├── fs/        (future)  VFS layer + FAT12/16/32
 │   ├── proc/      (future)  process struct, ELF loader, enter/leave ring 3, scheduler
 │   ├── syscall/   (future)  syscall table + handlers (numbers come from include/bos)
-│   ├── console/   (future)  text console on the framebuffer (the "DOS" screen)
+│   ├── console/             text console on the framebuffer (the "DOS" screen), built-in prompt
 │   ├── gfx/                 Color, Rect, Surface/Bitmap, Graphics (drawing + text), fonts/
 │   │                        (moves to common/ once userland needs the same drawing code)
 │   └── gui/       (future)  window manager: windows, z-order, decorations, focus,
@@ -215,7 +215,8 @@ Each step should boot and show something before you move on.
 3. ✅ Physical frame allocator (`mm/kPmm`), own page tables (`mm/kVmm`: kernel
    W^X, HHDM with 2 MiB pages, MMIO mapping) and kernel heap (`mm/kHeap`, global `new`/`delete`).
    Still open: reclaiming bootloader-reclaimable memory.
-4. PIC/APIC, timer, PS/2 keyboard; `console/` text console on the framebuffer.
+4. ✅ PIC through the Local APIC (`arch/x86_64/kIrq`, `kApic`), PIT timer, PS/2 keyboard,
+   `console/` text console with a small built-in prompt (a stand-in until the ring 3 shell).
 
 **Phase 2: DOS with ring 3**
 

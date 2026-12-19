@@ -17,6 +17,10 @@ namespace kstd {
         string() : m_size(0), m_memory(nullptr) {}
         string(const char* ch);
         string(const string& othr);
+        string(string&& othr);
+        // By value: the argument is already a copy (or a moved temporary),
+        // so one operator covers both and self-assignment is safe.
+        string& operator=(string othr);
         ~string();
         char at(uint32_t index) const;
         void append(const string& other);

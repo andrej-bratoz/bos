@@ -17,6 +17,13 @@ namespace kernel::arch {
     // Forget the cached translation (TLB entry) for one virtual address.
     inline void invlpg(uint64_t virt) { __asm__ volatile ("invlpg (%0)" : : "r"(virt) : "memory"); }
 
+    // RFLAGS.IF: does the CPU accept hardware interrupts right now?
+    inline bool interrupts_enabled() {
+        uint64_t flags;
+        __asm__ volatile ("pushfq; pop %0" : "=r"(flags));
+        return flags & (1u << 9);
+    }
+
     // Model-specific registers
     constexpr uint32_t kMsrApicBase = 0x1B;
     constexpr uint32_t kMsrEfer     = 0xC0000080;

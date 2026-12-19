@@ -13,6 +13,8 @@ namespace {
     constexpr uint8_t kIcw4Mode8086   = 0x01;   // 8086 mode (not the old 8080 mode)
     constexpr uint8_t kCommandEoi     = 0x20;
 
+    constexpr uint8_t kCommandReadIsr = 0x0B;   // next command-port read returns the in-service bits
+
     constexpr uint8_t kCascadeIrq     = 2;      // the slave is wired into master IRQ 2
 }
 
@@ -58,6 +60,19 @@ namespace kernel::arch {
         if (irq >= 8)
             outb(kSlaveCommand, kCommandEoi);
         outb(kMasterCommand, kCommandEoi);
+    }
+
+    bool pic_check_spurious(uint8_t irq) {
+        if (irq != 7 && irq != 15)
+            return false;
+        uint16_t port = irq < 8 ? kMasterCommand : kSlaveCommand;
+        outb(port, kCommandReadIsr);
+        if (inb(port) & 0x80)
+            return false;       // really being serviced
+        // The slave's glitch still came through the master's cascade line.
+        if (irq == 15)
+            outb(kMasterCommand, kCommandEoi);
+        return true;
     }
 
     uint16_t pic_get_mask() {
