@@ -40,6 +40,7 @@ APP_NAME    = hi                    # the program is HI.ELF, not GREET.ELF
 APP_EXCLUDE = old.c tests/%         # don't compile these; % = anything
 APP_INCLUDE = . include             # search these folders for headers
 APP_FLAGS   = -O0 -DVERSION=2       # more compiler flags, for C and C++
+APP_LIBS    = strutil               # link with libraries from user/libs (see below)
 ```
 
 Files and folders are relative to the program's own folder. `APP_INCLUDE = .` lets a file
@@ -49,6 +50,29 @@ that program only.
 
 `APP_NAME` is at most 8 letters, digits, `-` or `_`, without `.ELF`. After a rename the hard disk
 still has the program under its old name too, until you delete it there (`del greet.elf`).
+
+## Libraries
+
+Code that several programs use goes into a library: one folder in `user/libs/`, built like a
+program, but into a static library `_build/user/<NAME>.LIB` instead of a `.ELF`.
+
+```
+user/libs/strutil/strutil.h       declarations; use extern "C" if C programs should call C++ code
+user/libs/strutil/trim.c          every .c, .cpp and .S is compiled into STRUTIL.LIB
+user/apps/greet/app.mk            APP_LIBS = strutil
+user/apps/greet/main.c            #include <strutil/strutil.h>
+```
+
+- **Headers** are found as `<folder/file.h>`, for every library and program: `user/libs` is on the
+  include path. Inside the library, `"file.h"` works too.
+- **`APP_LIBS`** in a program's `app.mk` lists the libraries it links with, by name. Only the parts
+  of a library a program uses end up in it. A library that uses another one is fine, but the
+  program has to list both (otherwise: `undefined reference`); the order doesn't matter.
+- A library can use libc, `base/` and `gfx/`, like a program. It has no `main`.
+- An optional `lib.mk` works like `app.mk`: `LIB_NAME`, `LIB_EXCLUDE`, `LIB_INCLUDE`, `LIB_FLAGS`.
+  The name follows the same rules; a library may have the same name as a program.
+- Changing a library rebuilds it and relinks the programs that list it, nothing else.
+- `.LIB` files aren't put on the disk: programs already contain what they use.
 
 ## At the prompt
 

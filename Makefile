@@ -15,9 +15,11 @@ ISO        := $(BUILD_DIR)/binkOS.iso
 DISK       := $(BUILD_DIR)/disk.img
 DISK_MB    := 16
 
-# user/apps/hello/ -> _build/user/HELLO.ELF, unless its app.mk gives another name
+# user/apps/hello/ -> _build/user/HELLO.ELF, unless its app.mk gives another name;
+# user/libs/gui/ -> _build/user/GUI.LIB, unless its lib.mk does
 include user/apps.mk
 APPS       := $(APP_NAMES:%=$(BUILD_DIR)/user/%.ELF)
+LIBS       := $(LIB_NAMES:%=$(BUILD_DIR)/user/%.LIB)
 
 # The virtual machine's hard disk. Not in $(BUILD_DIR): `make clean` must not delete it.
 HDD        := $(ROOT_DIR)/hdd.img
@@ -38,10 +40,10 @@ kernel: $(KERNEL)
 $(KERNEL): FORCE
 	$(MAKE) -C kernel
 
-user: $(APPS)
+user: $(APPS) $(LIBS)
 
-# One recursive make builds all programs ("&:" = the targets belong together).
-$(APPS) &: FORCE
+# One recursive make builds all programs and libraries ("&:" = the targets belong together).
+$(APPS) $(LIBS) &: FORCE
 	$(MAKE) -C user
 
 # A FAT16 image with the programs plus everything in disk/. The folders are
