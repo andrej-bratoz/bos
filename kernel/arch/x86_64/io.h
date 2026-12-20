@@ -12,6 +12,16 @@ static inline uint8_t inb(uint16_t port) {
     return ret;
 }
 
+static inline void outl(uint16_t port, uint32_t val) {
+    __asm__ volatile ("outl %0, %1" : : "a"(val), "Nd"(port));
+}
+
+static inline uint32_t inl(uint16_t port) {
+    uint32_t ret;
+    __asm__ volatile ("inl %1, %0" : "=a"(ret) : "Nd"(port));
+    return ret;
+}
+
 // Tiny delay (~1 µs): writes to port 0x80, which nothing uses after boot.
 // Old chips like the 8259 PIC need a moment between commands.
 static inline void io_wait() {

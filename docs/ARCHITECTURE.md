@@ -7,7 +7,8 @@ Unlike DOS, every program runs in **ring 3** behind a system-call boundary. The
 directory layout is meant to keep that boundary clean from the start.
 
 For explanations of the code that already exists (and what to read about
-it), see [LEARNING.md](LEARNING.md). To write programs, see [PROGRAMS.md](PROGRAMS.md).
+it), see [LEARNING.md](LEARNING.md). To write programs, see [PROGRAMS.md](PROGRAMS.md)
+and [API.md](API.md).
 
 ## Layers
 
@@ -52,9 +53,11 @@ bos/
 │   │   ├── serial/
 │   │   ├── video/           raw framebuffer only: pointer, pitch, size, format
 │   │   ├── input/           PS/2 keyboard + mouse -> one event queue
-│   │   └── timer/           PIT timer: ticks, sleep
+│   │   ├── timer/           PIT timer: ticks, sleep
+│   │   ├── pci/             finds devices
+│   │   └── disk/            SATA disks (AHCI), by polling
 │   ├── mm/                  physical frame allocator, virtual memory, kernel heap
-│   ├── fs/                  block device interface, RAM disk, read-only FAT16
+│   ├── fs/                  block device interface, RAM disk, partitions, FAT16
 │   ├── proc/                processes, threads and scheduler, ELF loader
 │   ├── syscall/             syscall table + handlers (numbers come from include/bos)
 │   ├── console/             text console on the framebuffer (the "DOS" screen), built-in prompt
@@ -230,7 +233,8 @@ Each step should boot and show something before you move on.
 
 **Phase 2: DOS with ring 3**
 
-5. ✅ FAT16, read-only, from a Limine module (ramdisk): `fs/`.
+5. ✅ FAT16 on a hard disk (PCI, AHCI), or on a RAM disk when started from the CD: `fs/`.
+   Programs can write too; a file has either one writer or any number of readers.
 6. ✅ ELF loader, system calls through `int 0x80`: `exit`, `read`, `write`,
    `open`, `close`, `sbrk`, `sleep_ms`, `uptime_ms`. Still open: `exec` (needed by the shell).
    `syscall`/`sysret` would be faster and can replace `int 0x80` later inside `libc`.

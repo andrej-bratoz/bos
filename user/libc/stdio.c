@@ -1,25 +1,39 @@
 #include <bos.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include "internal.h"
 
 /* Public functions lock the file; the *_unlocked ones expect that it is. A whole
    printf is one unit, so the output of different threads doesn't get mixed. */
+typedef enum {
+    READING,        /* the buffer holds data from the file */
+    WRITING,        /* the buffer holds data for the file */
+    DIRECT          /* writing without a buffer */
+} Mode;
+
 struct FILE {
     mutex_t lock;
     int    fd;
+    Mode   mode;
+    FILE*  next;                /* in open_files */
     int    at_end, failed;
-    size_t position, length;    /* unread part of the buffer */
+    size_t position, length;    /* READING: unread part of the buffer. WRITING: length bytes wait */
     unsigned char buffer[512];
 };
 
-static FILE standard[3] = { { .fd = 0 }, { .fd = 1 }, { .fd = 2 } };
+static FILE standard[3] = { { .fd = 0 }, { .fd = 1, .mode = DIRECT }, { .fd = 2, .mode = DIRECT } };
 FILE* const stdin  = &standard[0];
 FILE* const stdout = &standard[1];
 FILE* const stderr = &standard[2];
+
+/* From fopen, not yet closed. Take this lock before that of a file. */
+static FILE*   open_files;
+static mutex_t open_files_lock = MUTEX_INIT;
 
 static size_t fwrite_unlocked(const void* data, size_t size, size_t count, FILE* f);
 
@@ -250,17 +264,43 @@ int snprintf(char* out, size_t size, const char* format, ...) {
 
 /* ---- writing -------------------------------------------------------------- */
 
-static size_t fwrite_unlocked(const void* data, size_t size, size_t count, FILE* f) {
-    size_t total = size * count, done = 0;
-    while (done < total) {
-        ssize_t n = write(f->fd, (const char*)data + done, total - done);
+/* Returns how much was written; less than size only after an error. */
+static size_t write_all(FILE* f, const void* data, size_t size) {
+    size_t done = 0;
+    while (done < size) {
+        ssize_t n = write(f->fd, (const char*)data + done, size - done);
         if (n <= 0) {
             f->failed = 1;
             break;
         }
         done += (size_t)n;
     }
-    return size ? done / size : 0;
+    return done;
+}
+
+static int flush_unlocked(FILE* f) {
+    if (f->mode != WRITING || f->length == 0)
+        return 0;
+    size_t length = f->length;
+    f->length = 0;              /* after an error too: trying again would write parts twice */
+    return write_all(f, f->buffer, length) == length ? 0 : EOF;
+}
+
+static size_t fwrite_unlocked(const void* data, size_t size, size_t count, FILE* f) {
+    size_t total = size * count;
+    if (f->mode == READING) {
+        errno = EBADF;
+        f->failed = 1;
+        return 0;
+    }
+    if (f->mode == WRITING && total > sizeof(f->buffer) - f->length && flush_unlocked(f) != 0)
+        return 0;
+    if (f->mode == WRITING && total <= sizeof(f->buffer)) {
+        memcpy(f->buffer + f->length, data, total);
+        f->length += total;
+        return size ? count : 0;
+    }
+    return size ? write_all(f, data, total) / size : 0;
 }
 
 size_t fwrite(const void* data, size_t size, size_t count, FILE* f) {
@@ -285,33 +325,88 @@ int puts(const char* s) { return printf("%s\n", s); }
 
 void perror(const char* what) { fprintf(stderr, "%s: %s\n", what, strerror(errno)); }
 
-/* ---- reading -------------------------------------------------------------- */
+/* ---- files and reading -------------------------------------------------------------- */
+
+static int parse_mode(const char* mode) {
+    int flags;
+    switch (*mode++) {
+    case 'r': flags = O_RDONLY; break;
+    case 'w': flags = O_WRONLY | O_CREAT | O_TRUNC; break;
+    case 'a': flags = O_WRONLY | O_CREAT | O_APPEND; break;
+    default:  return -1;
+    }
+    for (; *mode; mode++) {
+        if (*mode == 'x' && (flags & O_TRUNC))
+            flags |= O_EXCL;
+        else if (*mode != 'b')
+            return -1;
+    }
+    return flags;
+}
 
 FILE* fopen(const char* path, const char* mode) {
-    if (strcmp(mode, "r") != 0 && strcmp(mode, "rb") != 0) {
-        errno = EINVAL;         /* the disk is read-only */
+    int flags = parse_mode(mode);
+    if (flags < 0) {
+        errno = EINVAL;
         return NULL;
     }
-    int fd = open(path, 0);
-    if (fd < 0)
+    FILE* f = calloc(1, sizeof(FILE));      /* first: open() may empty the file */
+    if (!f)
         return NULL;
-    FILE* f = calloc(1, sizeof(FILE));
-    if (!f) {
-        close(fd);
+    f->fd = open(path, flags);
+    if (f->fd < 0) {
+        free(f);
         return NULL;
     }
-    f->fd = fd;
+    f->mode = flags & O_WRONLY ? WRITING : READING;
+    mutex_lock(&open_files_lock);
+    f->next = open_files;
+    open_files = f;
+    mutex_unlock(&open_files_lock);
     return f;
 }
 
 int fclose(FILE* f) {
-    int result = close(f->fd);
+    mutex_lock(&open_files_lock);
+    for (FILE** link = &open_files; *link; link = &(*link)->next) {
+        if (*link == f) {
+            *link = f->next;
+            break;
+        }
+    }
+    mutex_unlock(&open_files_lock);
+    int failed = fflush(f) != 0;
+    failed |= close(f->fd) != 0;
     if (f < standard || f >= standard + 3)
         free(f);
+    return failed ? EOF : 0;
+}
+
+int fflush(FILE* f) {
+    int result = 0;
+    if (f) {
+        mutex_lock(&f->lock);
+        result = flush_unlocked(f);
+        mutex_unlock(&f->lock);
+        return result;
+    }
+    mutex_lock(&open_files_lock);
+    for (f = open_files; f; f = f->next)
+        if (fflush(f) != 0)
+            result = EOF;
+    mutex_unlock(&open_files_lock);
     return result;
 }
 
+/* The kernel closes the files themselves. */
+void __flush_files(void) { fflush(NULL); }
+
 static int fgetc_unlocked(FILE* f) {
+    if (f->mode != READING) {
+        errno = EBADF;
+        f->failed = 1;
+        return EOF;
+    }
     if (f->position == f->length) {
         ssize_t n = read(f->fd, f->buffer, sizeof(f->buffer));
         if (n <= 0) {

@@ -57,13 +57,19 @@ namespace {
         case BOS_ENOEXEC: return "not a valid program";
         case BOS_ENOMEM:  return "out of memory";
         case BOS_EISDIR:  return "is a directory";
+        case BOS_EACCES:  return "is read-only";
+        case BOS_EBUSY:   return "in use";
+        case BOS_EEXIST:  return "already exists";
+        case BOS_EINVAL:  return "not a valid name (8 letters, dot, 3 letters)";
+        case BOS_ENOSPC:  return "disk full";
+        case BOS_ENOTEMPTY: return "directory is not empty";
         default:          return "error";
         }
     }
 
-    void cmd_help(const char* arg);
+    void cmd_help(const char*, const char*);
 
-    void cmd_mem(const char*) {
+    void cmd_mem(const char*, const char*) {
         auto heap = mm::heap_stats();
         print("Physical: %lu KiB free of %lu KiB\n",
               mm::pmm_free_page_count() * mm::kPageSize / 1024,
@@ -72,19 +78,19 @@ namespace {
               heap.used_bytes, heap.free_bytes, heap.blocks);
     }
 
-    void cmd_ticks(const char*) {
+    void cmd_ticks(const char*, const char*) {
         uint64_t ms = timer::uptime_ms();
         print("%lu ticks at %u Hz, up %lu.%02lu s\n",
               timer::ticks(), timer::kHz, ms / 1000, ms % 1000 / 10);
     }
 
-    void cmd_demo(const char*) {
+    void cmd_demo(const char*, const char*) {
         draw_demo(*g_Framebuffer);
         input::read_key();
         console::redraw();
     }
 
-    void cmd_clear(const char*) { console::clear(); }
+    void cmd_clear(const char*, const char*) { console::clear(); }
 
     void print_entry(const fs::FileInfo& f) {
         // pad the name by hand: our printf can't left-align
@@ -97,7 +103,7 @@ namespace {
             print("%10u\n", f.size);
     }
 
-    void cmd_dir(const char* path) {
+    void cmd_dir(const char* path, const char*) {
         fs::FileInfo info;
         int error = fs::find(path, &info);
         if (!error && !info.directory)
@@ -108,7 +114,7 @@ namespace {
             print("%s: %s\n", path, error_text(error));
     }
 
-    void cmd_type(const char* path) {
+    void cmd_type(const char* path, const char*) {
         fs::File file;
         int64_t n = fs::open(path, &file);
         char buffer[512];
@@ -123,23 +129,80 @@ namespace {
             print("%s: %s\n", path, error_text((int)n));
     }
 
+    void print_error(const char* path, int error) {
+        if (error)
+            print("%s: %s\n", path, error_text(error));
+    }
+
+    void cmd_copy(const char* from, const char* to) {
+        if (!*from || !*to) {
+            print("copy <from> <to>\n");
+            return;
+        }
+        fs::File in, out;
+        int error = fs::open(from, &in);
+        if (error) {
+            print_error(from, error);
+            return;
+        }
+        fs::FileInfo old;
+        if (fs::find(to, &old) == 0 && old.entry_sector == in.info.entry_sector &&
+            old.entry_index == in.info.entry_index) {
+            print("%s: can't copy a file to itself\n", from);
+            return;
+        }
+        error = fs::create(to, &out);
+        if (error) {
+            print_error(to, error);
+            return;
+        }
+        char buffer[512];
+        int64_t n;
+        while ((n = fs::read(&in, buffer, sizeof(buffer))) > 0) {
+            int64_t written = fs::write(&out, buffer, n);
+            if (written != n) {
+                print_error(to, written < 0 ? (int)written : -BOS_ENOSPC);
+                fs::remove(to);             // no half copies
+                return;
+            }
+        }
+        if (n < 0) {
+            print_error(from, (int)n);
+            fs::remove(to);
+        }
+        print_error(to, fs::flush());
+    }
+
+    void cmd_del(const char* path, const char*) {
+        int error = fs::remove(path);
+        print_error(path, error ? error : fs::flush());
+    }
+
+    void cmd_mkdir(const char* path, const char*) {
+        int error = fs::make_directory(path);
+        print_error(path, error ? error : fs::flush());
+    }
+
     struct Command {
         const char* name;
         const char* help;
-        void (*run)(const char* arg);     // first argument, "" if none
+        void (*run)(const char* arg1, const char* arg2);    // "" if not given
     };
 
     const Command kCommands[] = {
         { "help",  "list the commands",                  cmd_help },
         { "dir",   "list files: dir [folder]",           cmd_dir },
         { "type",  "print a text file: type <file>",     cmd_type },
+        { "copy",  "copy a file: copy <from> <to>",      cmd_copy },
+        { "del",   "delete a file or an empty folder",   cmd_del },
+        { "mkdir", "make a folder: mkdir <name>",        cmd_mkdir },
         { "mem",   "show memory use",                    cmd_mem },
         { "ticks", "show timer ticks and uptime",        cmd_ticks },
         { "clear", "clear the screen",                   cmd_clear },
         { "demo",  "graphics test, any key to go back",  cmd_demo },
     };
 
-    void cmd_help(const char*) {
+    void cmd_help(const char*, const char*) {
         for (const Command& c : kCommands)
             print("%s\t%s\n", c.name, c.help);
         print("Anything else runs a program from the disk: 'hello a b' starts HELLO.ELF.\n");
@@ -178,7 +241,7 @@ namespace {
             return;
         for (const Command& c : kCommands) {
             if (equals_ignore_case(words[0], c.name)) {
-                c.run(count > 1 ? words[1] : "");
+                c.run(count > 1 ? words[1] : "", count > 2 ? words[2] : "");
                 return;
             }
         }

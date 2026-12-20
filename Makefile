@@ -19,15 +19,15 @@ DISK_MB    := 16
 APP_NAMES  := $(shell ls -d user/apps/*/ | xargs -n1 basename | tr a-z A-Z)
 APPS       := $(APP_NAMES:%=$(BUILD_DIR)/user/%.ELF)
 
-QEMU       := qemu-system-x86_64
-QEMU_FLAGS := -M q35 -m 512M -serial stdio
+# The virtual machine's hard disk. Not in $(BUILD_DIR): `make clean` must not delete it.
+HDD        := $(ROOT_DIR)/hdd.img
 
 LIMINE_FILES := $(LIMINE_DIR)/limine-bios.sys \
                 $(LIMINE_DIR)/limine-bios-cd.bin \
                 $(LIMINE_DIR)/limine-uefi-cd.bin
 
 # ---- Targets ---------------------------------------------------------------
-.PHONY: all kernel user iso run clean FORCE
+.PHONY: all kernel user iso hdd new-hdd run run-cd clean FORCE
 
 all: iso
 
@@ -67,8 +67,20 @@ $(ISO): $(KERNEL) $(DISK) $(ROOT_DIR)/boot/limine.conf $(LIMINE_FILES) $(LIMINE_
 		$(ISO_ROOT) -o $@
 	$(LIMINE_DIR)/limine bios-install $@
 
-run: $(ISO)
-	$(QEMU) $(QEMU_FLAGS) -cdrom $(ISO)
+# Create the hard disk, or update BinkOS on it. Your own files on it stay.
+hdd: $(KERNEL) $(APPS)
+	tools/make_hdd.sh $(BUILD_DIR) $(HDD)
+
+# Start over with a new disk. Everything on the old one is lost.
+new-hdd: $(KERNEL) $(APPS)
+	tools/make_hdd.sh --new $(BUILD_DIR) $(HDD)
+
+# `make run NEW_DISK=1` does the same before it starts.
+run:
+	./run_qemu.sh $(if $(NEW_DISK),--new-disk)
+
+run-cd:
+	./run_qemu.sh --cd
 
 clean:
 	$(MAKE) -C kernel clean

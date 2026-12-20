@@ -19,5 +19,5 @@ __attribute__((noreturn)) void __libc_start(int argc, char** argv) {
 }
 
 /* Global destructors don't run: the kernel takes everything back anyway. */
-void exit(int code) { _exit(code); }
+void exit(int code) { __flush_files(); _exit(code); }
 void abort(void)    { _exit(134); }

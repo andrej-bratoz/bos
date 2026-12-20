@@ -8,7 +8,9 @@
 #include "arch/x86_64/kApic.h"
 #include "arch/x86_64/kUser.h"
 #include "fs/kFat.h"
+#include "fs/kPartition.h"
 #include "fs/kRamDisk.h"
+#include "drivers/disk/kAhci.h"
 #include "proc/kProcess.h"
 #include "syscall/kSyscall.h"
 #include "mm/kPmm.h"
@@ -174,6 +176,11 @@ void kernel_main(const kernel::BootInfo& boot) {
     if (boot.disk_image) {
         p.print("Disk: %lu KiB image\n", boot.disk_size / 1024);
         disk = fs::mount(*new fs::RamDisk(boot.disk_image, boot.disk_size));
+    } else {
+        // Started from a hard disk: use the first FAT16 partition there is.
+        ahci::init();
+        for (int i = 0; i < ahci::disk_count() && !disk; i++)
+            disk = fs::mount_partition(ahci::disk(i));
     }
 
     p.print("Free memory: %lu MiB\n", mm::pmm_free_page_count() * mm::kPageSize / (1024 * 1024));

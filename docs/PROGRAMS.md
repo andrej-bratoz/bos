@@ -15,8 +15,7 @@ make run
 - **Data files** go into `disk/`. They end up in the root of the same disk;
   subfolders work (`fopen("maps/one.txt", "r")`). Keep those names 8.3 too:
   longer ones only show up under their short alias (`ALONGF~1.TXT`).
-- The disk is **read-only** and 16 MiB (`DISK_MB` in the `Makefile`). It's rebuilt by `make`, so
-  a change needs a reboot of BinkOS.
+- Programs can save files there too. See below for how the disk is kept between runs.
 
 ```c
 #include <stdio.h>
@@ -31,27 +30,71 @@ int main(int argc, char** argv) {
 
 ## At the prompt
 
-`dir [folder]` and `type <file>` look at the disk. Any other word runs a program:
+`dir [folder]` and `type <file>` look at the disk. `copy <from> <to>`, `del <path>` and
+`mkdir <path>` change it. Any other word runs a program:
 `greet a b` starts `GREET.ELF` with `argv = {"greet", "a", "b"}`. A non-zero
 result is shown as `(exit code N)`. **Ctrl+C** ends the running
 program and everything it started.
 
+## The hard disk
+
+`make run` (or `./run_qemu.sh`) starts BinkOS from `hdd.img`, a 64 MiB disk that keeps
+its files when you close QEMU. It is created the first time.
+
+| Command | What it does |
+|---|---|
+| `make run` | Put the new kernel and programs on the disk, then start. Your own files stay. |
+| `make run NEW_DISK=1` or `./run_qemu.sh --new-disk` | Start over with a new disk. **Everything on the old one is lost.** |
+| `make run-cd` or `./run_qemu.sh --cd` | Start from the CD image. It has a copy of the disk in memory: changes are lost. |
+| `make hdd`, `make new-hdd` | Only update or recreate the disk. |
+
+- Files in `disk/` are copied only if they're missing on the hard disk. To replace one, delete
+  it in BinkOS first (`del readme.txt`).
+- A program you delete from `user/apps/` stays on the hard disk until you delete it there too.
+- Close QEMU before you run `make hdd`; it refuses while the disk is in use.
+- `make clean` doesn't touch `hdd.img`.
+- From the host: `mdir -i hdd.img@@1M ::` lists it, `mcopy -i hdd.img@@1M ::/file.txt .` copies a file out.
+
 ## What you can use
+
+The complete list of functions is in [API.md](API.md). In short:
 
 | Header | Contents |
 |---|---|
-| `stdio.h` | `printf` family (with `%f`), `puts`, `putchar`, `fopen`/`fread`/`fgets`/`fgetc` (reading only), `getchar`, `perror` |
+| `stdio.h` | `printf` family (with `%f`), `puts`, `putchar`, `fopen`/`fread`/`fgets`/`fgetc`, `fwrite`/`fputs`/`fflush`, `remove`, `getchar`, `perror` |
 | `stdlib.h` | `malloc` family, `exit`, `atoi`, `strtol`, `rand` |
 | `string.h`, `ctype.h`, `errno.h`, `limits.h` | the usual basics |
-| `unistd.h` | raw `read`, `write`, `open`, `close`, `sbrk` |
+| `unistd.h` | raw `read`, `write`, `open`, `close`, `unlink`, `sbrk` |
+| `fcntl.h`, `sys/stat.h` | flags for `open` (`O_CREAT`, ...), `mkdir` |
 | `bos.h` | `sleep_ms`, `uptime_ms`, `map_framebuffer`, `get_event`, processes, threads, mutexes |
 | `stdint.h`, `stddef.h`, `stdbool.h`, `stdarg.h` | from the compiler |
 
 C++ works without exceptions, RTTI and the standard library. Destructors of
 global objects don't run at exit. `double` and SSE work, but there's no `math.h` yet.
 
-Not there yet: writing files, `fseek`, and sharing memory between programs.
+Not there yet: `fseek`, renaming files, listing a directory, and sharing memory between programs.
 Every thread has a 256 KiB stack.
+
+## Saving files
+
+```c
+FILE* f = fopen("settings.txt", "w");       // "w" = new or replaced, "a" = add to the end
+if (!f) { perror("settings.txt"); return 1; }
+fprintf(f, "name=%s\n", name);
+if (fclose(f) != 0) perror("settings.txt");  // e.g. the disk is full
+```
+
+- **Check `fclose`.** Text is collected in a buffer first, so an error may only show up there.
+  Once `fclose` succeeds, the file is on the disk.
+- New names must be 8.3, without spaces: `settings.txt` works, `my settings.json` gives `EINVAL`.
+- `fopen(path, "wx")` fails with `EEXIST` if the file is there already.
+- While a file is open for writing, nobody can open it again, and an open file can't be
+  removed or replaced: `EBUSY`. Keep files open only as long as you need them.
+- A program that crashes or gets Ctrl+C loses what was still in the buffer. `fflush` writes it earlier.
+- `mkdir("saves", 0)` makes a directory, `remove(path)` deletes a file or an empty directory.
+- Started from the CD (`make run-cd`), everything works but is forgotten at power-off.
+
+`user/apps/note` is a small example.
 
 ## Drawing on the screen
 

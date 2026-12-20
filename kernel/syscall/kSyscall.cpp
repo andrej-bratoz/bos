@@ -56,10 +56,12 @@ namespace {
 
     constexpr int kFirstFileFd = 3;
 
-    fs::File* file_from_fd(int fd) {
+    using OpenFile = proc::Process::OpenFile;
+
+    OpenFile* file_from_fd(int fd) {
         proc::Process* p = proc::current();
         int i = fd - kFirstFileFd;
-        return i >= 0 && i < proc::kMaxFiles && p->file_open[i] ? &p->files[i] : nullptr;
+        return i >= 0 && i < proc::kMaxFiles && p->files[i].open ? &p->files[i] : nullptr;
     }
 
     int64_t read_console(uint64_t buffer, uint64_t size) {
@@ -103,13 +105,27 @@ namespace {
             return 0;
         if (fd == BOS_STDIN)
             return read_console(buffer, size);
-        fs::File* file = file_from_fd(fd);
-        return file ? fs::read(file, (void*)buffer, size) : -BOS_EBADF;     // never blocks
+        OpenFile* f = file_from_fd(fd);
+        if (!f || (f->flags & BOS_O_WRONLY))
+            return -BOS_EBADF;
+        return fs::read(&f->file, (void*)buffer, size);     // never blocks
+    }
+
+    int64_t write_file(int fd, uint64_t buffer, uint64_t size) {
+        OpenFile* f = file_from_fd(fd);
+        if (!f || !(f->flags & (BOS_O_WRONLY | BOS_O_RDWR)))
+            return -BOS_EBADF;
+        if (!mm::vmm_user_accessible(buffer, size, false))
+            return -BOS_EFAULT;
+        if (f->flags & BOS_O_APPEND)
+            if (int error = fs::seek_end(&f->file))
+                return error;
+        return fs::write(&f->file, (const void*)buffer, size);      // never blocks
     }
 
     int64_t sys_write(int fd, uint64_t buffer, uint64_t size) {
         if (fd != BOS_STDOUT && fd != BOS_STDERR)
-            return -BOS_EBADF;
+            return write_file(fd, buffer, size);
         // In chunks, so that a lot of text doesn't hold up the other threads.
         constexpr uint64_t kChunk = 256;
         uint64_t done = 0;
@@ -129,29 +145,75 @@ namespace {
         return done;
     }
 
-    int64_t sys_open(uint64_t user_path) {
+    int open_file(const char* path, int flags, fs::File* out) {
+        constexpr int kAccess = BOS_O_WRONLY | BOS_O_RDWR;
+        constexpr int kKnown  = kAccess | BOS_O_CREAT | BOS_O_EXCL | BOS_O_TRUNC | BOS_O_APPEND;
+        const bool writing = flags & kAccess;
+        if ((flags & ~kKnown) || (flags & kAccess) == kAccess ||
+            (!writing && (flags & (BOS_O_TRUNC | BOS_O_APPEND))))
+            return -BOS_EINVAL;
+
+        int error = fs::open(path, out);
+        if (error == -BOS_ENOENT && (flags & BOS_O_CREAT))
+            return fs::create(path, out);
+        if ((flags & BOS_O_CREAT) && (flags & BOS_O_EXCL) && (!error || error == -BOS_EISDIR))
+            return -BOS_EEXIST;
+        if (error)
+            return error;
+        // Either one writer or any number of readers (see fs/kFat.h).
+        if (proc::file_is_open(out->info, !writing))
+            return -BOS_EBUSY;
+        if (writing && out->info.read_only)
+            return -BOS_EACCES;
+        return flags & BOS_O_TRUNC ? fs::create(path, out) : 0;
+    }
+
+    int64_t sys_open(uint64_t user_path, int flags) {
         proc::Process* p = proc::current();
         char path[proc::kMaxPath];
         int length = copy_string_from_user(user_path, path, sizeof(path));
         if (length < 0)
             return length;
         for (int i = 0; i < proc::kMaxFiles; i++) {
-            if (p->file_open[i])
+            OpenFile& f = p->files[i];
+            if (f.open)
                 continue;
-            int error = fs::open(path, &p->files[i]);
+            int error = open_file(path, flags, &f.file);
             if (error)
                 return error;
-            p->file_open[i] = true;
+            f.flags = flags;
+            f.open = true;
             return i + kFirstFileFd;
         }
         return -BOS_EMFILE;
     }
 
     int64_t sys_close(int fd) {
-        if (!file_from_fd(fd))
-            return -BOS_EBADF;
-        proc::current()->file_open[fd - kFirstFileFd] = false;
-        return 0;
+        OpenFile* f = file_from_fd(fd);
+        return f ? proc::close_file(f) : -BOS_EBADF;
+    }
+
+    int64_t sys_remove(uint64_t user_path) {
+        char path[proc::kMaxPath];
+        int length = copy_string_from_user(user_path, path, sizeof(path));
+        if (length < 0)
+            return length;
+        fs::FileInfo info;
+        int error = fs::find(path, &info);
+        if (!error && proc::file_is_open(info, false))
+            error = -BOS_EBUSY;
+        if (!error)
+            error = fs::remove(path);
+        return error ? error : fs::flush();
+    }
+
+    int64_t sys_mkdir(uint64_t user_path) {
+        char path[proc::kMaxPath];
+        int length = copy_string_from_user(user_path, path, sizeof(path));
+        if (length < 0)
+            return length;
+        int error = fs::make_directory(path);
+        return error ? error : fs::flush();
     }
 
     // ---- memory and time -------------------------------------------------------
@@ -328,7 +390,7 @@ namespace {
         case BOS_SYS_EXIT:            proc::exit((int)a);
         case BOS_SYS_READ:            return sys_read((int)a, b, c);
         case BOS_SYS_WRITE:           return sys_write((int)a, b, c);
-        case BOS_SYS_OPEN:            return sys_open(a);
+        case BOS_SYS_OPEN:            return sys_open(a, (int)b);
         case BOS_SYS_CLOSE:           return sys_close((int)a);
         case BOS_SYS_SBRK:            return sys_sbrk(a);
         case BOS_SYS_SLEEP_MS:        return sys_sleep_ms(a);
@@ -346,6 +408,8 @@ namespace {
         case BOS_SYS_SET_TLS:         return sys_set_tls(a);
         case BOS_SYS_FUTEX_WAIT:      return sys_futex_wait(a, (uint32_t)b, (int)c);
         case BOS_SYS_FUTEX_WAKE:      return sys_futex_wake(a, (int)b);
+        case BOS_SYS_REMOVE:          return sys_remove(a);
+        case BOS_SYS_MKDIR:           return sys_mkdir(a);
         default:                      return -BOS_ENOSYS;
         }
     }

@@ -38,7 +38,7 @@ namespace kernel {
         uint64_t kernel_virt_base;  // = 0xffffffff80000000 (see linker.ld)
 
         // the disk image (Limine module), null if there is none
-        const void* disk_image;
+        void*       disk_image;
         uint64_t    disk_size;
 
         // physical memory

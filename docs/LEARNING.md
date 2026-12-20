@@ -907,11 +907,34 @@ How to *write* programs is in [PROGRAMS.md](PROGRAMS.md). This is how they run.
 
 **From host to kernel.** `make` builds `_build/disk.img`, a FAT16 image, with
 `mtools`. Limine loads it into RAM as a *module* and tells the kernel where it
-is. The FAT code only sees a `BlockDevice`, so a disk driver can replace it.
+is. The FAT code only sees a `BlockDevice`, so it doesn't care what is behind it.
+That is how the CD works. `make run` uses a hard disk instead:
+
+**Finding the disk.** `pci::find` asks every possible PCI address what is there, until
+one says "SATA controller". One of its base address registers (BARs) says where in
+physical memory the controller's own registers are. Sector 0 of the disk holds the
+partition table, and the FAT volume starts where that says.
+
+**DMA.** The CPU doesn't copy the data. `ahci::Disk::run` writes a description of the
+command into RAM (what, which sectors, to which physical address), and sets one bit. The
+controller fetches the description, moves the data itself and clears the bit. We
+wait for that in a loop (*polling*). An interrupt would let other threads run meanwhile,
+but then two of them could be in the FAT code at once, which has no lock yet.
 
 **FAT** is an array with one 16-bit number per cluster (here 2 KiB): the number
 of the file's next cluster. A directory entry holds the name, the size and the
 first cluster. Reading a file means following the chain.
+
+**Writing** adds clusters to the chain: find a 0 in the FAT, make it the new end
+(`0xFFFF`), point the old end to it, and store the new size in the directory entry.
+The disk has two copies of the FAT, and both must change. The *order* matters if the
+power fails halfway: `create` empties the directory entry before it frees the clusters.
+The other way round, a file could point to clusters that already belong to another one.
+
+**One writer.** Every open file has its own copy of the directory entry and its own place
+in the chain. If someone else made the file shorter, that place could be in a cluster that
+belongs to another file by now. So `open_file` (in `kSyscall.cpp`) allows either one
+writer or any number of readers, and `remove` refuses open files.
 
 **ELF.** The loader only looks at the *program headers*: "put these file bytes
 at this address with these permissions". `mem_size` larger than `file_size`
@@ -936,6 +959,7 @@ That mark is checked on every way back to ring 3. The timer interrupts even
 `for (;;);`, so that always happens within 10 ms.
 
 ### In the code
+- `kernel/drivers/pci/kPci.cpp`, `kernel/drivers/disk/kAhci.cpp`, `kernel/fs/kPartition.cpp`: from controller to volume
 - `kernel/fs/kFat.cpp`, `kernel/proc/kElf.cpp`, `kernel/proc/kProcess.cpp`
 - `kernel/arch/x86_64/kUser.cpp`: `prepare_user_stack`, the way in
 - `kernel/syscall/kSyscall.cpp`, `include/bos/syscall.h`, `user/libc/syscall.c`: both sides of a system call
@@ -946,7 +970,7 @@ That mark is checked on every way back to ring 3. The timer interrupts even
 - `mdir -i _build/disk.img ::` lists the disk from the host.
 
 ### Further reading
-- OSDev wiki: **"FAT"**, **"ELF"**, **"Getting to Ring 3"**, **"System Calls"**
+- OSDev wiki: **"PCI"**, **"AHCI"**, **"FAT"**, **"ELF"**, **"Getting to Ring 3"**, **"System Calls"**
 - OSTEP: **"Mechanism: Limited Direct Execution"**
 
 ### What's next

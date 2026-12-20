@@ -58,7 +58,8 @@ namespace kernel::mm {
         uint64_t bitmap_phys = 0;
         for (size_t i = 0; i < boot.region_count; i++) {
             const MemRegion& r = boot.regions[i];
-            if (r.type == MemType::Usable && r.length >= bitmap_bytes) {
+            // Not the region at 0, which exists under UEFI: 0 means "none" here.
+            if (r.type == MemType::Usable && r.base != 0 && r.length >= bitmap_bytes) {
                 bitmap_phys = r.base;
                 break;
             }

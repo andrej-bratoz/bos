@@ -7,6 +7,7 @@
 #include "drivers/input/kInput.h"
 #include "drivers/serial/kSerial.h"
 #include "drivers/video/kFramebuffer.h"
+#include <bos/syscall.h>
 #include "lib/kStdIO.h"
 #include "lib/kString.h"
 #include "mm/kHeap.h"
@@ -166,6 +167,9 @@ namespace {
             input::flush();                 // keys meant for the program, not for the prompt
             console::set_visible(true);
         }
+        for (Process::OpenFile& file : p->files)
+            if (file.open)
+                close_file(&file);
         for (Process* child = g_processes; child; child = child->next)
             if (child->parent == p)
                 child->parent = &g_kernel;
@@ -200,6 +204,21 @@ namespace kernel::proc {
     }
 
     Process* current() { return sched::current()->process; }
+
+    bool file_is_open(const fs::FileInfo& info, bool for_writing) {
+        for (Process* p = g_processes; p; p = p->next)
+            for (const Process::OpenFile& f : p->files)
+                if (f.open && f.file.info.entry_sector == info.entry_sector &&
+                    f.file.info.entry_index == info.entry_index &&
+                    (!for_writing || (f.flags & (BOS_O_WRONLY | BOS_O_RDWR))))
+                    return true;
+        return false;
+    }
+
+    int close_file(Process::OpenFile* file) {
+        file->open = false;
+        return file->flags & (BOS_O_WRONLY | BOS_O_RDWR) ? fs::flush() : 0;
+    }
 
     int user_alloc(uint64_t virt, uint64_t size, uint32_t map_flags) {
         uint64_t pages = size / mm::kPageSize;
@@ -380,6 +399,9 @@ namespace kernel::proc {
     }
 
     void exit_thread(int result) {
+        // They are off if we were killed or crashed, but closing files can take a while
+        // and the disk driver needs the clock.
+        __asm__ volatile ("sti");
         sched::Thread* t = sched::current();
         Process* p = t->process;
         t->result = result;

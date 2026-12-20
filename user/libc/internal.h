@@ -7,3 +7,5 @@ __attribute__((noreturn)) void __with_tls(void (*next)(void*, void*), void* a, v
 
 int  __thread_create(void (*entry)(void*, void*), void* a, void* b);
 void __set_tls(void* base);
+
+void __flush_files(void);     /* at exit: write out what is still buffered */

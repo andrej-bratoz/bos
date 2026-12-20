@@ -18,10 +18,14 @@ extern __thread int errno;      /* every thread has its own */
 #define ECHILD  BOS_ECHILD
 #define EAGAIN  BOS_EAGAIN
 #define ENOMEM  BOS_ENOMEM
+#define EACCES  BOS_EACCES
 #define EFAULT  BOS_EFAULT
 #define EBUSY   BOS_EBUSY
+#define EEXIST  BOS_EEXIST
 #define EISDIR  BOS_EISDIR
 #define EINVAL  BOS_EINVAL
 #define EMFILE  BOS_EMFILE
+#define ENOSPC  BOS_ENOSPC
 #define ENOSYS  BOS_ENOSYS
+#define ENOTEMPTY BOS_ENOTEMPTY
 #define ETIMEDOUT BOS_ETIMEDOUT

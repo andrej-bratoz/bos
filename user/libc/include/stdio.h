@@ -8,7 +8,8 @@
 extern "C" {
 #endif
 
-/* Reading is buffered. Writing isn't: everything appears immediately. */
+/* Reading is buffered, and so is writing to files: fclose, fflush and the end of the
+   program write out the rest. What goes to stdout and stderr appears immediately. */
 typedef struct FILE FILE;
 extern FILE* const stdin;
 extern FILE* const stdout;
@@ -29,8 +30,12 @@ int fputc(int c, FILE* f);
 int fputs(const char* s, FILE* f);
 size_t fwrite(const void* data, size_t size, size_t count, FILE* f);
 
-FILE*  fopen(const char* path, const char* mode);   /* only "r" and "rb" */
-int    fclose(FILE* f);
+/* mode: "r" = read, "w" = write a new file or replace the old one, "a" = write at the
+   end. With "x" after "w", an existing file is an error. No "+" yet; "b" changes nothing. */
+FILE*  fopen(const char* path, const char* mode);
+int    fclose(FILE* f);         /* check the result after writing: the disk may be full */
+int    fflush(FILE* f);         /* NULL = all files */
+int    remove(const char* path);                    /* a file or an empty directory */
 int    getchar(void);
 int    fgetc(FILE* f);
 char*  fgets(char* out, int size, FILE* f);         /* keeps the '\n' */

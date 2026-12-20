@@ -1,6 +1,9 @@
 #include <bos.h>
 #include <bos/syscall.h>
 #include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 __thread int errno;
@@ -25,8 +28,11 @@ static long check(long result) {
 
 ssize_t read(int fd, void* buffer, size_t size)        { return check(syscall3(BOS_SYS_READ, fd, (long)buffer, (long)size)); }
 ssize_t write(int fd, const void* buffer, size_t size) { return check(syscall3(BOS_SYS_WRITE, fd, (long)buffer, (long)size)); }
-int open(const char* path, int flags)                  { (void)flags; return (int)check(syscall3(BOS_SYS_OPEN, (long)path, 0, 0)); }
+int open(const char* path, int flags)                  { return (int)check(syscall3(BOS_SYS_OPEN, (long)path, flags, 0)); }
 int close(int fd)                                      { return (int)check(syscall3(BOS_SYS_CLOSE, fd, 0, 0)); }
+int remove(const char* path)                           { return (int)check(syscall3(BOS_SYS_REMOVE, (long)path, 0, 0)); }
+int unlink(const char* path)                           { return remove(path); }
+int mkdir(const char* path, mode_t mode)               { (void)mode; return (int)check(syscall3(BOS_SYS_MKDIR, (long)path, 0, 0)); }
 
 void* sbrk(intptr_t grow) {
     if (grow < 0) {

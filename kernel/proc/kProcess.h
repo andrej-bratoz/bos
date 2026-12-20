@@ -42,8 +42,12 @@ namespace kernel::proc {
 
         uint64_t heap_end;          // what sbrk reports, any alignment
         uint64_t heap_mapped;       // end of the mapped heap pages
-        bool     file_open[kMaxFiles];
-        fs::File files[kMaxFiles];
+        struct OpenFile {
+            bool     open;
+            int      flags;         // BOS_O_...
+            fs::File file;
+        };
+        OpenFile files[kMaxFiles];
 
         static constexpr size_t kMaxLine = 256;
         char     line[kMaxLine];    // last line typed, handed out by read(0)
@@ -76,6 +80,12 @@ namespace kernel::proc {
     int  create_thread(uint64_t entry, uint64_t a, uint64_t b);     // id or -BOS_E...
     int  join_thread(int id, int* result);
     [[noreturn]] void exit_thread(int result);
+
+    // ---- files ----
+    // Does any process have this file open (for writing)?
+    bool file_is_open(const fs::FileInfo& file, bool for_writing);
+    // After writing, waits until everything is on the disk. 0 or -BOS_E...
+    int  close_file(Process::OpenFile* file);
 
     // ---- the display ----
     // Screen and input events belong to one process at a time, the first that
