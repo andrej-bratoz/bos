@@ -1,8 +1,10 @@
 #include "gfx/kDemo.h"
-#include "gfx/kGraphics.h"
+#include "gfx/Graphics.h"
 #include "core/kPanic.h"
 
-namespace kernel::gfx {
+namespace kernel {
+    using namespace gfx;
+
     void draw_demo(const Framebuffer& fb) {
         Bitmap back(fb.width(), fb.height(), fb.format());
         KERNEL_PANIC_ON(!back.valid(), "no memory for the back buffer");
@@ -70,7 +72,7 @@ namespace kernel::gfx {
         g.draw_text(start.x + 12, start.y + 3, "Start", colors::Black);
         g.draw_text(W - 60, bar.y + 6, "12:00", colors::Black);
 
-        Graphics screen(Surface::wrap(fb));
+        Graphics screen(fb.surface());
         screen.blit(back.surface(), 0, 0);
     }
 }

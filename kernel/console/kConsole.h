@@ -1,6 +1,6 @@
 #pragma once
 #include "drivers/video/kFramebuffer.h"
-#include "gfx/kColor.h"
+#include "gfx/Color.h"
 
 // Full-screen text console on the framebuffer (the "DOS" screen).
 // Not interrupt safe: don't print from interrupt handlers.

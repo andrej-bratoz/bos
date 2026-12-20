@@ -15,4 +15,8 @@ namespace kernel {
     uint64_t Framebuffer::size_bytes() const      { return (uint64_t)m_stride * m_height; }
     const PixelFormat& Framebuffer::format() const { return m_format; }
     void* Framebuffer::buffer() const             { return m_framebuffer; }
+
+    gfx::Surface Framebuffer::surface() const {
+        return { (uint8_t*)m_framebuffer, (int)m_width, (int)m_height, (int)m_stride, m_format };
+    }
 }

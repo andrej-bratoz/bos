@@ -1,6 +1,5 @@
-#include "gfx/kGraphics.h"
-#include "core/kPanic.h"
-#include "lib/kString.h"
+#include "gfx/Graphics.h"
+#include "platform.h"
 
 namespace {
     inline int min(int a, int b) { return a < b ? a : b; }
@@ -9,10 +8,11 @@ namespace {
     template <typename T> inline void swap(T& a, T& b) { T t = a; a = b; b = t; }
 }
 
-namespace kernel::gfx {
+namespace gfx {
     Graphics::Graphics(const Surface& target)
         : m_target(target), m_clip(target.bounds()), m_font(&g_font_terminus16) {
-        KERNEL_PANIC_ON(target.format.bpp != 32, "gfx: only 32 bpp surfaces are supported");
+        if (target.format.bpp != 32)
+            platform::fatal("gfx: only 32 bpp surfaces are supported");
     }
 
     // ---- clipping -----------------------------------------------------------
@@ -254,7 +254,7 @@ namespace kernel::gfx {
             uint32_t* out = m_target.row(d.y + row) + d.x;
             const uint32_t* in = src.row(sy + row) + sx;
             if (same_format) {
-                memmove(out, in, (size_t)d.w * 4);
+                __builtin_memmove(out, in, (size_t)d.w * 4);
             } else {
                 for (int i = 0; i < d.w; i++)
                     out[i] = m_target.pack(src.unpack(in[i]));

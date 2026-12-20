@@ -1,7 +1,7 @@
 #include "console/kConsole.h"
 #include <stdarg.h>
 #include "core/kPanic.h"
-#include "gfx/kGraphics.h"
+#include "gfx/Graphics.h"
 #include "lib/kStdIO.h"
 #include "mm/kHeap.h"
 
@@ -77,7 +77,7 @@ namespace {
 
 namespace kernel::console {
     void init(const Framebuffer& fb) {
-        g_screen = new gfx::Graphics(gfx::Surface::wrap(fb));
+        g_screen = new gfx::Graphics(fb.surface());
         KERNEL_PANIC_ON(!g_screen, "no memory for the console");
         g_cols = (int)fb.width() / g_screen->font().width;
         g_rows = (int)fb.height() / g_screen->font().height;

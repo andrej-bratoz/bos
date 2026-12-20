@@ -1,7 +1,7 @@
 #pragma once
 #include <stdint.h>
 
-namespace kernel::gfx {
+namespace gfx {
     struct Color {
         uint8_t r = 0, g = 0, b = 0;
 

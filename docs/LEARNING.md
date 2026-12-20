@@ -551,17 +551,18 @@ bytes per glyph, one byte per row, most significant bit = leftmost pixel.
 array, using the font's Unicode table to put glyphs in Latin-1 order.
 
 ### In the code
-- `kernel/drivers/video/kFramebuffer.*`: `PixelFormat`, `Framebuffer` (describes, doesn't draw)
-- `kernel/gfx/kColor.h`, `kRect.h`, `kSurface.h`: the basic types
-- `kernel/gfx/kGraphics.cpp`: read `span` → `fill_rect` → `draw_line` → `ellipse` → `fill_triangle` → `blit` → `glyph`
-- `kernel/gfx/kFont.h`, `gfx/fonts/`: the font
+- `kernel/drivers/video/kFramebuffer.*`: `Framebuffer` (describes, doesn't draw)
+- `common/gfx/`: shared by the kernel and programs, compiled once for each
+- `common/gfx/Color.h`, `Rect.h`, `PixelFormat.h`, `Surface.h`: the basic types
+- `common/gfx/Graphics.cpp`: read `span` → `fill_rect` → `draw_line` → `ellipse` → `fill_triangle` → `blit` → `glyph`
+- `common/gfx/Font.h`, `common/gfx/fonts/`: the font
 - `kernel/gfx/kDemo.cpp`: `draw_demo()` (type `demo` at the prompt)
 
 ### Try it
-- Draw directly to `Surface::wrap(fb)` instead of the back buffer. Do you see it build up?
+- Draw directly to `fb.surface()` instead of the back buffer. Do you see it build up?
 - Call `g.set_clip()` with a small rect before `draw_demo` draws everything, and watch it get cut.
 - Draw a line with Bresenham on paper (from (0,0) to (7,3)), tracking the error term by hand. It clicks after one try.
-- Generate a different font: `tools/psf2cpp.py /usr/share/consolefonts/Lat15-TerminusBold16.psf.gz g_font_terminus16 > kernel/gfx/fonts/kFontTerminus16.cpp`
+- Generate a different font: `tools/psf2cpp.py /usr/share/consolefonts/Lat15-TerminusBold16.psf.gz g_font_terminus16 > common/gfx/fonts/FontTerminus16.cpp`
 
 ### Further reading
 - Wikipedia: **"Bresenham's line algorithm"**, **"Midpoint circle algorithm"**

@@ -5,7 +5,7 @@ COMMON_FLAGS = -ffreestanding -fno-stack-protector -fno-stack-check \
                -fno-PIC -fno-PIE -m64 -march=x86-64 -mno-80387 -mno-mmx \
                -mno-sse -mno-sse2 -mno-red-zone -mcmodel=kernel -O2 -g -Wall -Wextra \
                -MMD -MP \
-               -I$(CURDIR) -I$(ROOT_DIR)/include
+               -I$(CURDIR) -I$(ROOT_DIR)/common -I$(ROOT_DIR)/include
 
 CFLAGS   = -std=gnu11 $(COMMON_FLAGS)
 CXXFLAGS = -std=c++20 $(COMMON_FLAGS) -fno-exceptions -fno-rtti \
@@ -21,9 +21,13 @@ C_SRCS   = $(shell find . -name '*.c'   | sed 's|^\./||')
 CXX_SRCS = $(shell find . -name '*.cpp' | sed 's|^\./||')
 ASM_SRCS = $(shell find . -name '*.S'   | sed 's|^\./||')
 
+# Code shared with user space, compiled here with the kernel's flags.
+COMMON_SRCS = $(shell cd $(ROOT_DIR) && find common -name '*.cpp')
+
 OBJS = $(patsubst %.c,   $(OBJ_DIR)/%.c.o,   $(C_SRCS)) \
        $(patsubst %.cpp, $(OBJ_DIR)/%.cpp.o, $(CXX_SRCS)) \
-       $(patsubst %.S,   $(OBJ_DIR)/%.S.o,   $(ASM_SRCS))
+       $(patsubst %.S,   $(OBJ_DIR)/%.S.o,   $(ASM_SRCS)) \
+       $(patsubst %.cpp, $(OBJ_DIR)/%.cpp.o, $(COMMON_SRCS))
 DEPS = $(OBJS:.o=.d)
 
 .PHONY: all clean
@@ -38,6 +42,10 @@ $(OBJ_DIR)/%.c.o: %.c
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(OBJ_DIR)/%.cpp.o: %.cpp
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) -c $< -o $@
+
+$(OBJ_DIR)/common/%.cpp.o: $(ROOT_DIR)/common/%.cpp
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 

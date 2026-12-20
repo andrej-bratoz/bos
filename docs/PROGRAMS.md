@@ -69,8 +69,20 @@ row[x] = (r << fb.red_shift) | (g << fb.green_shift) | (b << fb.blue_shift);
   then `printf` only shows up on serial, which is handy for debugging.
 - Draw into a `malloc`ed back buffer and copy it over when a frame is complete.
   Drawing directly flickers, and reading the framebuffer is very slow on real hardware.
+- In C++ you don't have to do this by hand: the kernel's own drawing code
+  (`common/gfx`: `Color`, `Rect`, `Surface`, `Bitmap`, `Graphics`) works in programs too.
+  It is C++ only; from C, write pixels as above.
 - `user/apps/windows` is a complete example: overlapping windows
   you can raise, drag and switch with Tab.
+
+```cpp
+#include <bos.h>
+#include <gfx/Graphics.h>
+
+gfx::Graphics g(gfx::Surface::wrap(fb));
+g.fill_rect({ 10, 10, 200, 100 }, gfx::colors::Face);
+g.draw_text(20, 20, "Hello", gfx::colors::Black);
+```
 
 ## Keyboard and mouse events
 

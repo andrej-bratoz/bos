@@ -62,6 +62,9 @@ void mutex_unlock(mutex_t* m);
 int futex_wait(int* p, int expected, int timeout_ms);
 int futex_wake(int* p, int count);
 
+///////////////////////
+
 #ifdef __cplusplus
 }
+
 #endif

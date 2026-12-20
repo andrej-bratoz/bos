@@ -1,10 +1,10 @@
 #pragma once
-#include "gfx/kColor.h"
-#include "gfx/kRect.h"
-#include "gfx/kSurface.h"
-#include "gfx/kFont.h"
+#include "gfx/Color.h"
+#include "gfx/Rect.h"
+#include "gfx/Surface.h"
+#include "gfx/Font.h"
 
-namespace kernel::gfx {
+namespace gfx {
     // Draws into a Surface. Every operation is clipped to clip(), which starts
     // as the whole surface. Only 32 bpp surfaces are supported for now.
     //

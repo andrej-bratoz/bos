@@ -79,7 +79,7 @@ namespace {
     }
 
     void cmd_demo(const char*) {
-        gfx::draw_demo(*g_Framebuffer);
+        draw_demo(*g_Framebuffer);
         input::read_key();
         console::redraw();
     }

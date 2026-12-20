@@ -1,7 +1,7 @@
 #pragma once
 #include <stdint.h>
 
-namespace kernel::gfx {
+namespace gfx {
     // Monospaced bitmap font with 256 glyphs indexed by Latin-1 code point.
     // Each glyph is `height` rows of `row_bytes` bytes, MSB = leftmost pixel.
     struct Font {

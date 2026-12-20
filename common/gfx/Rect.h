@@ -1,6 +1,6 @@
 #pragma once
 
-namespace kernel::gfx {
+namespace gfx {
     struct Point {
         int x = 0, y = 0;
     };

@@ -16,9 +16,9 @@ it), see [LEARNING.md](LEARNING.md). To write programs, see [PROGRAMS.md](PROGRA
  │  shell.app   │  notepad.app │  clock.app   │   ring 3: apps
  ├──────────────┴──────────────┴──────────────┤
  │ user/libc            user/libgui           │   ring 3: libraries
+ │ common/gfx      surfaces, rect/line/blit, bitmap font   (compiled into both rings)
  ╞════════════════ syscall ═══════════════════╡   include/bos/  (shared ABI)
  │ kernel/gui      window manager, input routing, compositing
- │ kernel/gfx      surfaces, rect/line/blit, bitmap font
  │ kernel/proc     processes, scheduler, ELF loader
  │ kernel/fs  kernel/mm  kernel/syscall
  │ kernel/drivers  video (framebuffer), serial, input (kbd, mouse), timer, disk
@@ -37,8 +37,10 @@ bos/
 ├── include/
 │   └── bos/                 SHARED kernel <-> user ABI headers (C-compatible only):
 │                            syscall numbers, error codes, gui messages, key codes
-├── common/        (future)  freestanding code compiled into BOTH kernel and user
-│                            (string/mem*, printf formatting core, gfx primitives, font)
+├── common/                  freestanding C++ compiled into BOTH kernel and user
+│   ├── platform.h           what that code needs from each side: memory, fatal errors
+│   └── gfx/                 Color, Rect, Surface/Bitmap, Graphics (drawing + text), fonts/
+│                            (string/mem* and the printf core could move here too)
 ├── kernel/                  ring 0, freestanding C++, linked at 0xffffffff80000000
 │   ├── Makefile
 │   ├── linker.ld
@@ -56,14 +58,14 @@ bos/
 │   ├── proc/                processes, threads and scheduler, ELF loader
 │   ├── syscall/             syscall table + handlers (numbers come from include/bos)
 │   ├── console/             text console on the framebuffer (the "DOS" screen), built-in prompt
-│   ├── gfx/                 Color, Rect, Surface/Bitmap, Graphics (drawing + text), fonts/
-│   │                        (moves to common/ once userland needs the same drawing code)
+│   ├── gfx/                 the `demo` command; the drawing code is in common/gfx
 │   └── gui/       (future)  window manager: windows, z-order, decorations, focus,
 │                            message queues, compositing to the framebuffer
 ├── disk/                    files copied to the BinkOS disk as they are
 ├── user/                    ring 3, never includes anything from kernel/
 │   ├── crt/                 crt0 (_start -> main -> exit syscall)
 │   ├── libc/                minimal libc on top of syscalls
+│   ├── libcommon/           the user side of common/platform.h
 │   ├── libgui/    (future)  CreateWindow / GetMessage / Invalidate / drawing helpers
 │   ├── shell/     (future)  the COMMAND.COM equivalent (console, later also in a window)
 │   └── apps/<name>/         one folder per program
@@ -78,11 +80,13 @@ bos/
    `include/bos/`. Those headers must be plain C-compatible: fixed-width types,
    no classes and no kernel pointers. Code that both sides need goes in
    `common/` and gets compiled twice, once with the kernel flags and once with
-   the user flags.
+   the user flags. It can't include anything from `kernel/` or `user/`: what it
+   needs from them is declared in `common/platform.h` and implemented by each side.
 2. **CPU-specific code lives only in `kernel/arch/x86_64/`.** Inline asm,
    `inb`/`outb`, MSRs and descriptor tables belong there.
 3. **Includes are rooted at `kernel/`**, e.g. `#include "drivers/serial/kSerial.h"`.
-   Shared headers are included as `#include <bos/syscall.h>`.
+   Shared headers are included as `#include <bos/syscall.h>`, and code from
+   `common/` as `#include "gfx/Graphics.h"`.
 4. **Any `.c`/`.cpp`/`.S` under `kernel/` gets compiled automatically.** Adding
    a new file or folder needs no Makefile change.
 5. **Bootloader specifics stay in `kernel/boot/`.** `kernel_main` never sees a

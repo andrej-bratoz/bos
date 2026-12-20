@@ -1,10 +1,11 @@
 #pragma once
 #include <stdint.h>
-#include "drivers/video/kFramebuffer.h"
-#include "gfx/kColor.h"
-#include "gfx/kRect.h"
+#include <bos/framebuffer.h>
+#include "gfx/Color.h"
+#include "gfx/PixelFormat.h"
+#include "gfx/Rect.h"
 
-namespace kernel::gfx {
+namespace gfx {
     // A non-owning view of a block of pixels: the screen, an off-screen
     // Bitmap, and later a window's client area.
     struct Surface {
@@ -33,13 +34,15 @@ namespace kernel::gfx {
                          ch(v, format.blue_size, format.blue_shift));
         }
 
-        static Surface wrap(const Framebuffer& fb) {
-            return { (uint8_t*)fb.buffer(), (int)fb.width(), (int)fb.height(),
-                     (int)fb.stride(), fb.format() };
+        // The screen as a program gets it from map_framebuffer().
+        // In the kernel, use Framebuffer::surface().
+        static Surface wrap(const bos_framebuffer& fb) {
+            return { (uint8_t*)fb.pixels, (int)fb.width, (int)fb.height, (int)fb.pitch,
+                     { 32, 8, fb.red_shift, 8, fb.green_shift, 8, fb.blue_shift } };
         }
     };
 
-    // An off-screen surface that owns its pixels (on the kernel heap).
+    // An off-screen surface that owns its pixels (on the heap).
     // Use it as a back buffer, then blit it to the screen in one go.
     class Bitmap {
     public:
