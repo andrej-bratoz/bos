@@ -2,7 +2,7 @@
 #include "drivers/pci/kPci.h"
 #include "drivers/timer/kTimer.h"
 #include "lib/kStdIO.h"
-#include "lib/kString.h"
+#include "base/cstring.h"
 #include "mm/kMemory.h"
 #include "mm/kPmm.h"
 #include "mm/kVmm.h"

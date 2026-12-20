@@ -1,6 +1,6 @@
 #include "proc/kElf.h"
 #include <bos/error.h>
-#include "lib/kString.h"
+#include "base/cstring.h"
 #include "mm/kMemory.h"
 #include "mm/kVmm.h"
 #include "proc/kProcess.h"

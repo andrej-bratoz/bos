@@ -5,7 +5,7 @@
 #include "arch/x86_64/kPaging.h"
 #include "core/kPanic.h"
 #include "lib/kStdIO.h"
-#include "lib/kString.h"
+#include "base/cstring.h"
 
 // Section boundaries from linker.ld
 extern "C" char __text_start[], __text_end[];

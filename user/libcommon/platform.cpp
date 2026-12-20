@@ -2,6 +2,9 @@
 #include "platform.h"
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
+#include <errno.h>
+#include <sys/stat.h>
 
 namespace platform {
     void* alloc_zeroed(size_t size) { return calloc(size, 1); }
@@ -11,4 +14,6 @@ namespace platform {
         fprintf(stderr, "%s\n", message);
         abort();
     }
+
+    
 }

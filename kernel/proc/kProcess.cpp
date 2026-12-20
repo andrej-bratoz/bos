@@ -9,7 +9,7 @@
 #include "drivers/video/kFramebuffer.h"
 #include <bos/syscall.h>
 #include "lib/kStdIO.h"
-#include "lib/kString.h"
+#include "base/cstring.h"
 #include "mm/kHeap.h"
 #include "mm/kMemory.h"
 #include "mm/kPmm.h"

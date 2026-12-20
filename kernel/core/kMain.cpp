@@ -26,7 +26,8 @@
 #include "drivers/input/kInput.h"
 #include "drivers/input/kMouse.h"
 #include "drivers/timer/kTimer.h"
-#include "lib/kString.h"
+#include "base/String.h"
+#include "base/cstring.h"
 
 kernel::Framebuffer* g_Framebuffer;
 

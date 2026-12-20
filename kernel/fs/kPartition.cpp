@@ -1,7 +1,7 @@
 #include "fs/kPartition.h"
 #include "fs/kFat.h"
 #include "lib/kStdIO.h"
-#include "lib/kString.h"
+#include "base/cstring.h"
 
 namespace {
     using namespace kernel::fs;

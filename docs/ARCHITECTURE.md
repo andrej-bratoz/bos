@@ -38,10 +38,10 @@ bos/
 ├── include/
 │   └── bos/                 SHARED kernel <-> user ABI headers (C-compatible only):
 │                            syscall numbers, error codes, gui messages, key codes
-├── common/                  freestanding C++ compiled into BOTH kernel and user
+├── common/                  freestanding code compiled into BOTH kernel and user
 │   ├── platform.h           what that code needs from each side: memory, fatal errors
-│   └── gfx/                 Color, Rect, Surface/Bitmap, Graphics (drawing + text), fonts/
-│                            (string/mem* and the printf core could move here too)
+│   ├── gfx/                 Color, Rect, Surface/Bitmap, Graphics (drawing + text), fonts/
+│   └── base/                mem*/str* functions (C), kstd::string (C++)
 ├── kernel/                  ring 0, freestanding C++, linked at 0xffffffff80000000
 │   ├── Makefile
 │   ├── linker.ld
@@ -53,7 +53,7 @@ bos/
 │   │   ├── serial/
 │   │   ├── video/           raw framebuffer only: pointer, pitch, size, format
 │   │   ├── input/           PS/2 keyboard + mouse -> one event queue
-│   │   ├── timer/           PIT timer: ticks, sleep
+│   │   ├── timer/           PIT timer: ticks, sleep; RTC: date and time
 │   │   ├── pci/             finds devices
 │   │   └── disk/            SATA disks (AHCI), by polling
 │   ├── mm/                  physical frame allocator, virtual memory, kernel heap

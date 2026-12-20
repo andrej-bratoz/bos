@@ -17,4 +17,4 @@ case "$1" in
 esac
 
 make "$TARGET"
-exec qemu-system-x86_64 -M q35 -m 512M -serial stdio $DRIVE "$@"
+exec qemu-system-x86_64 -M q35 -m 512M -serial stdio -rtc base=localtime $DRIVE "$@"

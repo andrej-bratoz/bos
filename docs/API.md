@@ -1,8 +1,8 @@
 # What programs can call (ring 3)
 
-Everything here works from C and C++, except `gfx`, which is C++ only. For explanations
+Everything here works from C and C++, except `gfx` and `kstd::string`, which are C++ only. For explanations
 and examples see [PROGRAMS.md](PROGRAMS.md). The headers are in `user/libc/include/`,
-`include/bos/` and `common/gfx/`.
+`include/bos/`, `common/gfx/` and `common/base/`.
 
 **Errors:** unless noted otherwise, functions that return a number return `-1` on an error,
 those that return a pointer return `NULL`, and `errno` says why. `perror("what")` prints it.
@@ -18,6 +18,16 @@ The clock runs in steps of 10 ms.
 |---|---|
 | `void sleep_ms(uint64_t ms)` | |
 | `uint64_t uptime_ms(void)` | since boot |
+| `int get_date(struct bos_date* out)` | Local date and time: `year` `month` `day` `hour` `minute` `second` |
+
+The standard functions, in `time.h`:
+
+| Function | |
+|---|---|
+| `time_t time(time_t* out)` | Seconds since 1970, in local time. `out` may be `NULL`. |
+| `struct tm* localtime(const time_t* t)`, `gmtime`, `localtime_r` | Split into year, month, ... `gmtime` is the same: we don't know the time zone. |
+| `time_t mktime(struct tm* t)` | The other way round. Corrects values out of range, so `tm_mday += 30` works. |
+| `size_t strftime(char* out, size_t size, const char* format, const struct tm* t)` | `%Y %m %d %H %M %S %y %e %j %I %p %a %A %b %B %F %T %%` |
 
 ### Screen, keyboard and mouse
 
@@ -80,8 +90,38 @@ The same without buffering, using file numbers. 0, 1 and 2 are `stdin`, `stdout`
 | `int close(int fd)` | What was written is on the disk then. |
 | `int unlink(const char* path)` | Same as `remove`. |
 | `int mkdir(const char* path, mode_t mode)` | `mode` is ignored. |
+| `int stat(const char* path, struct stat* out)` | `st_mode` (test with `S_ISDIR`, `S_ISREG`), `st_size`, `st_mtime` (as `time()` counts, `0` = unknown). |
 | `void* sbrk(intptr_t grow)` | More heap. Returns `(void*)-1` on an error. Use `malloc` instead. |
 | `void _exit(int code)` | End without writing out buffered files. |
+
+### Folders: `dirent.h`
+
+```c
+DIR* d = opendir("/saves");                 // NULL: ENOENT, or ENOTDIR for a file
+struct dirent* e;
+while ((e = readdir(d)))
+    printf("%s %s\n", e->d_name, e->d_type == DT_DIR ? "<DIR>" : "");
+closedir(d);
+```
+
+| Function | |
+|---|---|
+| `DIR* opendir(const char* path)` | `"/"` is the root. |
+| `struct dirent* readdir(DIR* d)` | The next entry, `NULL` at the end. `d_name` (8.3, upper case), `d_type` (`DT_DIR` or `DT_REG`), and `d_info` with size and date. Overwritten by the next call. |
+| `void rewinddir(DIR* d)` | Start from the first entry again. |
+| `int closedir(DIR* d)` | |
+
+Folders other than the root start with `.` and `..`; skip them when walking a tree.
+A file added or removed while you read a folder may be missed or seen twice.
+
+### `bos.h`
+
+The same without `malloc`, with the date as `struct bos_date` (`bos/file.h`):
+
+| Function | |
+|---|---|
+| `int file_info(const char* path, struct bos_file_info* out)` | `name`, `directory`, `read_only`, `size`, `modified` (`year` 0 = unknown). |
+| `int read_dir(const char* path, int index, struct bos_file_info* out)` | Entry number `index`, from 0. `1` = there is one, `0` = no more, `-1` = error. |
 
 ## Text
 
@@ -96,6 +136,11 @@ The same without buffering, using file numbers. 0, 1 and 2 are `stdin`, `stdout`
 
 `memcpy` `memmove` `memset` `memcmp` `strlen` `strcmp` `strncmp` `strcpy` `strncpy`
 `strcat` `strchr` `strrchr` `strstr` `strdup` `strerror`
+
+### `base/String.h` (C++ only)
+
+`kstd::string` grows as needed: `kstd::string s("hello"); s += " world"; puts(s.c_str());`
+It has `append` `c_str` `length` `at` `+` `+=` `[]`. The kernel uses the same class.
 
 ### `ctype.h`
 
@@ -144,7 +189,7 @@ The kernel's own drawing code, in namespace `gfx`.
 
 ## Not there yet
 
-`fseek`, renaming files, listing a directory, the current date, `math.h`, sharing memory or
+`fseek`, renaming files, `math.h`, sharing memory or
 sending messages between programs, and the C++ standard library.
 
 ## System calls

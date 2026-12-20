@@ -1,6 +1,7 @@
 #include "syscall/kSyscall.h"
 #include <bos/error.h>
 #include <bos/event.h>
+#include <bos/file.h>
 #include <bos/framebuffer.h>
 #include <bos/syscall.h>
 #include "arch/x86_64/kCpu.h"
@@ -10,10 +11,11 @@
 #include "console/kLineInput.h"
 #include "drivers/input/kInput.h"
 #include "drivers/serial/kSerial.h"
+#include "drivers/timer/kRtc.h"
 #include "drivers/timer/kTimer.h"
 #include "drivers/video/kFramebuffer.h"
 #include "fs/kFat.h"
-#include "lib/kString.h"
+#include "base/cstring.h"
 #include "mm/kHeap.h"
 #include "mm/kMemory.h"
 #include "mm/kVmm.h"
@@ -216,6 +218,59 @@ namespace {
         return error ? error : fs::flush();
     }
 
+    void to_user_info(const fs::FileInfo& f, bos_file_info* out) {
+        memset(out, 0, sizeof(*out));
+        memcpy(out->name, f.name, sizeof(out->name));
+        out->directory = f.directory;
+        out->read_only = f.read_only;
+        out->size = f.size;
+        if (f.modified_date) {
+            bos_date& d = out->modified;
+            d.year   = (uint16_t)(1980 + (f.modified_date >> 9));
+            d.month  = (uint8_t)(f.modified_date >> 5 & 15);
+            d.day    = (uint8_t)(f.modified_date & 31);
+            d.hour   = (uint8_t)(f.modified_time >> 11);
+            d.minute = (uint8_t)(f.modified_time >> 5 & 63);
+            d.second = (uint8_t)((f.modified_time & 31) * 2);
+        }
+    }
+
+    int64_t sys_file_info(uint64_t user_path, uint64_t out) {
+        char path[proc::kMaxPath];
+        int length = copy_string_from_user(user_path, path, sizeof(path));
+        if (length < 0)
+            return length;
+        fs::FileInfo info;
+        int error = fs::find(path, &info);
+        if (error)
+            return error;
+        bos_file_info result;
+        to_user_info(info, &result);
+        if (!result.name[0])
+            memcpy(result.name, "/", 2);            // the root has no entry, so no name
+        return copy_to_user(out, &result, sizeof(result)) ? 0 : -BOS_EFAULT;
+    }
+
+    // Stateless: the program keeps the index. Entries added or removed between
+    // two calls can make it miss or repeat one, as with readdir on Unix.
+    int64_t sys_read_dir(uint64_t user_path, uint64_t index, uint64_t out) {
+        char path[proc::kMaxPath];
+        int length = copy_string_from_user(user_path, path, sizeof(path));
+        if (length < 0)
+            return length;
+        if (index > UINT32_MAX)
+            return 0;
+        fs::FileInfo directory, entry;
+        int result = fs::find(path, &directory);
+        if (!result)
+            result = fs::entry_at(directory, (uint32_t)index, &entry);
+        if (result != 1)
+            return result;
+        bos_file_info info;
+        to_user_info(entry, &info);
+        return copy_to_user(out, &info, sizeof(info)) ? 1 : -BOS_EFAULT;
+    }
+
     // ---- memory and time -------------------------------------------------------
 
     int64_t sys_sbrk(uint64_t grow) {
@@ -232,6 +287,13 @@ namespace {
         }
         p.heap_end = old_end + grow;
         return old_end;
+    }
+
+    int64_t sys_get_date(uint64_t out) {
+        bos_date date;
+        if (!rtc::read(&date))
+            return -BOS_EIO;
+        return copy_to_user(out, &date, sizeof(date)) ? 0 : -BOS_EFAULT;
     }
 
     int64_t sys_sleep_ms(uint64_t ms) {
@@ -410,6 +472,9 @@ namespace {
         case BOS_SYS_FUTEX_WAKE:      return sys_futex_wake(a, (int)b);
         case BOS_SYS_REMOVE:          return sys_remove(a);
         case BOS_SYS_MKDIR:           return sys_mkdir(a);
+        case BOS_SYS_GET_DATE:        return sys_get_date(a);
+        case BOS_SYS_FILE_INFO:       return sys_file_info(a, b);
+        case BOS_SYS_READ_DIR:        return sys_read_dir(a, b, c);
         default:                      return -BOS_ENOSYS;
         }
     }

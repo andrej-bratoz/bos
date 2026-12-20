@@ -1,7 +1,8 @@
 #include "fs/kFat.h"
 #include <bos/error.h>
+#include "drivers/timer/kRtc.h"
 #include "lib/kStdIO.h"
-#include "lib/kString.h"
+#include "base/cstring.h"
 
 namespace {
     using namespace kernel::fs;
@@ -44,7 +45,7 @@ namespace {
     constexpr uint8_t  kAttrArchive      = 0x20;    // "changed since the last backup"
     constexpr uint8_t  kEntryEnd         = 0x00;
     constexpr uint8_t  kEntryDeleted     = 0xE5;
-    constexpr uint16_t kDate1980         = 0x0021;  // January 1st; we have no clock yet
+    constexpr uint16_t kDate1980         = 0x0021;  // January 1st, if there is no clock
     constexpr uint16_t kFatFree          = 0x0000;
     constexpr uint16_t kFatEnd           = 0xFFFF;
     constexpr uint32_t kEntriesPerSector = kSectorSize / sizeof(DirEntry);
@@ -140,6 +141,8 @@ namespace {
         out->read_only = e.attributes & kAttrReadOnly;
         out->entry_sector = sector;
         out->entry_index = index;
+        out->modified_date = e.modified_date;
+        out->modified_time = e.modified_time;
     }
 
     // Calls visit(entry, sector, index) for every entry until it returns true:
@@ -260,6 +263,17 @@ namespace {
         return true;
     }
 
+    void set_modified_now(DirEntry* e) {
+        bos_date now;
+        if (kernel::rtc::read(&now)) {
+            e->modified_date = (now.year - 1980) << 9 | now.month << 5 | now.day;
+            e->modified_time = now.hour << 11 | now.minute << 5 | now.second / 2;
+        } else {
+            e->modified_date = kDate1980;
+            e->modified_time = 0;
+        }
+    }
+
     // Changes a directory entry on the disk: change(DirEntry&).
     template <typename Change>
     int change_entry(uint32_t sector, uint32_t index, Change change) {
@@ -361,6 +375,20 @@ namespace kernel::fs {
         });
     }
 
+    int entry_at(const FileInfo& directory, uint32_t index, FileInfo* out) {
+        if (!directory.directory)
+            return -BOS_ENOTDIR;
+        bool found = false;
+        int error = walk_directory(directory, [&](const FileInfo& entry) {
+            if (index-- == 0) {
+                *out = entry;
+                found = true;
+            }
+            return found;
+        });
+        return error ? error : found;
+    }
+
     int open(const char* path, File* out) {
         int error = find(path, &out->info);
         if (error)
@@ -423,7 +451,7 @@ namespace kernel::fs {
             if (!to_entry_name(name, length, &entry))
                 return -BOS_EINVAL;
             entry.attributes = kAttrArchive;
-            entry.modified_date = kDate1980;
+            set_modified_now(&entry);
             error = add_entry(parent, entry, &out->info);
         } else if (!error) {
             if (out->info.directory)
@@ -438,6 +466,7 @@ namespace kernel::fs {
             error = change_entry(out->info.entry_sector, out->info.entry_index, [](DirEntry& e) {
                 e.first_cluster = 0;
                 e.size = 0;
+                set_modified_now(&e);
             });
             if (!error)
                 error = free_chain(old);
@@ -453,7 +482,6 @@ namespace kernel::fs {
             return -BOS_EACCES;
         if (size > UINT32_MAX - file->position)     // sizes have 32 bits
             size = UINT32_MAX - file->position;
-        const uint32_t old_size = info.size;
         const uint16_t old_first = info.first_cluster;
 
         int error = 0;
@@ -502,11 +530,12 @@ namespace kernel::fs {
                 file->cluster = next_cluster(file->cluster);
         }
 
-        if (info.size != old_size || info.first_cluster != old_first) {
+        if (done || info.first_cluster != old_first) {
             int failed = change_entry(info.entry_sector, info.entry_index, [&](DirEntry& e) {
                 e.first_cluster = info.first_cluster;
                 e.size = info.size;
                 e.attributes |= kAttrArchive;
+                set_modified_now(&e);
             });
             if (failed)
                 return failed;
@@ -532,7 +561,7 @@ namespace kernel::fs {
         if (cluster < 0)
             return cluster;
         entry.attributes = kAttrDirectory;
-        entry.modified_date = kDate1980;
+        set_modified_now(&entry);
         entry.first_cluster = cluster;
 
         // Every directory but the root starts with "." (itself) and ".." (its parent).

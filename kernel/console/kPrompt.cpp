@@ -4,10 +4,11 @@
 #include "console/kConsole.h"
 #include "console/kLineInput.h"
 #include "drivers/input/kInput.h"
+#include "drivers/timer/kRtc.h"
 #include "drivers/timer/kTimer.h"
 #include "fs/kFat.h"
 #include "gfx/kDemo.h"
-#include "lib/kString.h"
+#include "base/cstring.h"
 #include "mm/kHeap.h"
 #include "mm/kMemory.h"
 #include "mm/kPmm.h"
@@ -60,6 +61,7 @@ namespace {
         case BOS_EACCES:  return "is read-only";
         case BOS_EBUSY:   return "in use";
         case BOS_EEXIST:  return "already exists";
+        case BOS_ENOTDIR: return "not a folder";
         case BOS_EINVAL:  return "not a valid name (8 letters, dot, 3 letters)";
         case BOS_ENOSPC:  return "disk full";
         case BOS_ENOTEMPTY: return "directory is not empty";
@@ -84,6 +86,14 @@ namespace {
               timer::ticks(), timer::kHz, ms / 1000, ms % 1000 / 10);
     }
 
+    void cmd_date(const char*, const char*) {
+        bos_date d;
+        if (rtc::read(&d))
+            print("%04d-%02d-%02d %02d:%02d:%02d\n", d.year, d.month, d.day, d.hour, d.minute, d.second);
+        else
+            print("No clock found.\n");
+    }
+
     void cmd_demo(const char*, const char*) {
         draw_demo(*g_Framebuffer);
         input::read_key();
@@ -98,9 +108,13 @@ namespace {
         for (size_t i = strlen(f.name); i < 14; i++)
             console::putc(' ');
         if (f.directory)
-            print("     <DIR>\n");
+            print("     <DIR>");
         else
-            print("%10u\n", f.size);
+            print("%10u", f.size);
+        if (f.modified_date)
+            print("  %04d-%02d-%02d %02d:%02d", 1980 + (f.modified_date >> 9), f.modified_date >> 5 & 15,
+                  f.modified_date & 31, f.modified_time >> 11, f.modified_time >> 5 & 63);
+        print("\n");
     }
 
     void cmd_dir(const char* path, const char*) {
@@ -197,6 +211,7 @@ namespace {
         { "del",   "delete a file or an empty folder",   cmd_del },
         { "mkdir", "make a folder: mkdir <name>",        cmd_mkdir },
         { "mem",   "show memory use",                    cmd_mem },
+        { "date",  "show the date and time",             cmd_date },
         { "ticks", "show timer ticks and uptime",        cmd_ticks },
         { "clear", "clear the screen",                   cmd_clear },
         { "demo",  "graphics test, any key to go back",  cmd_demo },

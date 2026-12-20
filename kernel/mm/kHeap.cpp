@@ -3,7 +3,7 @@
 #include "mm/kPmm.h"
 #include "mm/kMemory.h"
 #include "core/kPanic.h"
-#include "lib/kString.h"
+#include "base/cstring.h"
 
 // Layout: memory comes from the PMM in "arenas" of contiguous pages (accessed
 // through the HHDM). Each arena is carved into blocks:

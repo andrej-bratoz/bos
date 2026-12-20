@@ -2,7 +2,7 @@
 #include "mm/kMemory.h"
 #include "core/kPanic.h"
 #include "lib/kStdIO.h"
-#include "lib/kString.h"
+#include "base/cstring.h"
 
 namespace kernel::mm {
     uint64_t g_hhdm_offset = 0;

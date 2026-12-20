@@ -435,7 +435,7 @@ constructor to run before `kernel_main`. Normally libc does that. We do it in
 `.init_array` section.
 
 **`memset`/`memcpy` must exist.** Even if you never call them, GCC emits calls
-to them for struct copies and zeroing. `lib/kString.cpp` implements them with
+to them for struct copies and zeroing. `common/base/cstring.c` implements them with
 `rep movsb`/`rep stosb`. That's also so GCC can't "optimise" a hand-written
 copy loop into... a call to `memcpy` itself, which would recurse forever.
 
@@ -447,7 +447,7 @@ disabled while it works.
 ### In the code
 - `kernel/mm/kHeap.h/.cpp`: `kmalloc`, `kfree`, `krealloc`, `kcalloc`, `heap_stats`
 - `kernel/lib/kCxxRuntime.cpp`: `operator new/delete`, `__cxa_pure_virtual`, `atexit`
-- `kernel/lib/kString.cpp`: `mem*` functions
+- `common/base/cstring.c`: `mem*` functions
 - `kernel/core/kMain.cpp`: `heap_self_test()`, which shows the API in use
 
 ### Try it

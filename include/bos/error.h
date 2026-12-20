@@ -15,6 +15,7 @@
 #define BOS_EFAULT   14     /* pointer outside the program's memory */
 #define BOS_EBUSY    16     /* in use, by another process or an open file */
 #define BOS_EEXIST   17     /* there is one with that name already */
+#define BOS_ENOTDIR  20     /* not a directory */
 #define BOS_EISDIR   21     /* is a directory */
 #define BOS_EINVAL   22     /* invalid argument */
 #define BOS_EMFILE   24     /* too many open files */

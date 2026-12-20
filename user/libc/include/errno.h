@@ -22,6 +22,7 @@ extern __thread int errno;      /* every thread has its own */
 #define EFAULT  BOS_EFAULT
 #define EBUSY   BOS_EBUSY
 #define EEXIST  BOS_EEXIST
+#define ENOTDIR BOS_ENOTDIR
 #define EISDIR  BOS_EISDIR
 #define EINVAL  BOS_EINVAL
 #define EMFILE  BOS_EMFILE

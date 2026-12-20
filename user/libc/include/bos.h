@@ -1,7 +1,9 @@
 /* Things only BinkOS has. */
 #pragma once
 #include <stdint.h>
+#include <bos/date.h>
 #include <bos/event.h>
+#include <bos/file.h>
 #include <bos/framebuffer.h>
 
 #ifdef __cplusplus
@@ -10,6 +12,19 @@ extern "C" {
 
 void     sleep_ms(uint64_t ms);
 uint64_t uptime_ms(void);       /* since boot, in steps of 10 ms */
+int      get_date(struct bos_date* out);    /* local date and time; see also time.h */
+
+/* ---- files ------------------------------------------------------------------ */
+
+/* Name, size, folder or not, and date of a file or folder ("/" is the root).
+   Returns 0, or -1 with errno set (ENOENT). */
+int file_info(const char* path, struct bos_file_info* out);
+
+/* The index-th entry of a folder, from 0: returns 1, or 0 when there are no
+   more, or -1 with errno set (ENOENT, ENOTDIR). Loop until it isn't 1.
+   Folders other than the root start with "." and "..". opendir/readdir
+   (dirent.h) do the same the usual way. */
+int read_dir(const char* path, int index, struct bos_file_info* out);
 
 /* Take over the screen and draw on it directly. The text console stays hidden
    until the program ends; printf still reaches the serial port.

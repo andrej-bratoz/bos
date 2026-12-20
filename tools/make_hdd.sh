@@ -1,8 +1,8 @@
 #!/bin/sh
 # Creates the hard disk of the virtual machine, or updates BinkOS on it.
 #
-#   tools/make_hdd.sh <build dir> <image>         create it if there is none, else update it
-#   tools/make_hdd.sh --new <build dir> <image>   start over: EVERYTHING on it is lost
+#   tools/make_hdd.sh <build dir> <image> <programs>...         create it if there is none, else update it
+#   tools/make_hdd.sh --new <build dir> <image> <programs>...   start over: EVERYTHING on it is lost
 #
 # An update replaces the kernel, the boot loader's files and the programs. Files from
 # disk/ are only added if they are missing. Everything else on the disk is left alone.
@@ -13,6 +13,7 @@ NEW=
 if [ "$1" = --new ]; then NEW=1; shift; fi
 BUILD=$1
 IMAGE=$2
+shift 2                                     # what is left are the programs
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 LIMINE=$ROOT/boot/limine
 
@@ -48,9 +49,7 @@ copy -D o "$BUILD/limine-hdd.conf" ::/boot/limine/limine.conf
 copy -D o "$LIMINE/limine-bios.sys" ::/boot/limine/
 copy -D o "$LIMINE/BOOTX64.EFI" ::/EFI/BOOT/
 copy -D o "$BUILD/kernel" ::/boot/
-for app in "$ROOT"/user/apps/*/; do            # not *.ELF: deleted programs may still be in _build
-    copy -D o "$BUILD/user/$(basename "$app" | tr a-z A-Z).ELF" ::/
-done
+copy -D o "$@" ::/
 (cd "$ROOT/disk" && find . -mindepth 1) | sort | while read -r f; do
     if mdir -b -i "$WORK@@1M" "::/$f" > /dev/null 2>&1; then
         continue

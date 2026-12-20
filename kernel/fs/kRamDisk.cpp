@@ -1,5 +1,5 @@
 #include "fs/kRamDisk.h"
-#include "lib/kString.h"
+#include "base/cstring.h"
 
 namespace kernel::fs {
     bool RamDisk::read(uint64_t sector, uint32_t count, void* out) {

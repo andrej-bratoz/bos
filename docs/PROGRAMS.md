@@ -10,8 +10,10 @@ make run
 ```
 
 - **One folder per program.** Every `.c`, `.cpp` and `.S` in `user/apps/greet/` is
-  compiled and linked into `GREET.ELF`. No Makefile change needed.
+  compiled and linked into `GREET.ELF`, including those in subfolders. No Makefile change
+  needed. Exactly one file has `main`.
 - **Folder name: at most 8 characters**, letters and digits only. It becomes the file name on a FAT disk.
+  For another name, see `APP_NAME` below.
 - **Data files** go into `disk/`. They end up in the root of the same disk;
   subfolders work (`fopen("maps/one.txt", "r")`). Keep those names 8.3 too:
   longer ones only show up under their short alias (`ALONGF~1.TXT`).
@@ -27,6 +29,26 @@ int main(int argc, char** argv) {
     return 0;
 }
 ```
+
+### Settings for one program: `app.mk`
+
+Most programs don't need this. If yours does, put a file `app.mk` in its folder, with any of:
+
+```make
+# user/apps/greet/app.mk
+APP_NAME    = hi                    # the program is HI.ELF, not GREET.ELF
+APP_EXCLUDE = old.c tests/%         # don't compile these; % = anything
+APP_INCLUDE = . include             # search these folders for headers
+APP_FLAGS   = -O0 -DVERSION=2       # more compiler flags, for C and C++
+```
+
+Files and folders are relative to the program's own folder. `APP_INCLUDE = .` lets a file
+in a subfolder write `#include "app.h"` instead of `"../app.h"`. `APP_FLAGS` come last, so
+they win over the normal ones (`-O2 -Wall -Wextra`...). A change in `app.mk` recompiles
+that program only.
+
+`APP_NAME` is at most 8 letters, digits, `-` or `_`, without `.ELF`. After a rename the hard disk
+still has the program under its old name too, until you delete it there (`del greet.elf`).
 
 ## At the prompt
 
@@ -65,14 +87,16 @@ The complete list of functions is in [API.md](API.md). In short:
 | `stdlib.h` | `malloc` family, `exit`, `atoi`, `strtol`, `rand` |
 | `string.h`, `ctype.h`, `errno.h`, `limits.h` | the usual basics |
 | `unistd.h` | raw `read`, `write`, `open`, `close`, `unlink`, `sbrk` |
-| `fcntl.h`, `sys/stat.h` | flags for `open` (`O_CREAT`, ...), `mkdir` |
-| `bos.h` | `sleep_ms`, `uptime_ms`, `map_framebuffer`, `get_event`, processes, threads, mutexes |
+| `time.h` | `time`, `localtime`, `mktime`, `strftime` |
+| `fcntl.h`, `sys/stat.h` | flags for `open` (`O_CREAT`, ...), `mkdir`, `stat` |
+| `dirent.h` | `opendir`, `readdir`, `closedir`: list a folder |
+| `bos.h` | `sleep_ms`, `uptime_ms`, `map_framebuffer`, `get_event`, `file_info`, `read_dir`, processes, threads, mutexes |
 | `stdint.h`, `stddef.h`, `stdbool.h`, `stdarg.h` | from the compiler |
 
 C++ works without exceptions, RTTI and the standard library. Destructors of
 global objects don't run at exit. `double` and SSE work, but there's no `math.h` yet.
 
-Not there yet: `fseek`, renaming files, listing a directory, and sharing memory between programs.
+Not there yet: `fseek`, renaming files, and sharing memory between programs.
 Every thread has a 256 KiB stack.
 
 ## Saving files
@@ -92,9 +116,23 @@ if (fclose(f) != 0) perror("settings.txt");  // e.g. the disk is full
   removed or replaced: `EBUSY`. Keep files open only as long as you need them.
 - A program that crashes or gets Ctrl+C loses what was still in the buffer. `fflush` writes it earlier.
 - `mkdir("saves", 0)` makes a directory, `remove(path)` deletes a file or an empty directory.
+- `opendir`/`readdir` list a folder, `stat` tells a file from a folder (`S_ISDIR`): see [API.md](API.md#folders-direnth).
 - Started from the CD (`make run-cd`), everything works but is forgotten at power-off.
 
 `user/apps/note` is a small example.
+
+## Date and time
+
+```c
+time_t now = time(NULL);
+char text[40];
+strftime(text, sizeof(text), "%A, %d %B %Y, %H:%M", localtime(&now));   // Sunday, 20 December 2026, 18:43
+```
+
+It comes from the PC's own clock, which doesn't know its time zone: we take it as local
+time, and `run_qemu.sh` sets it to the local time of your computer. On another
+virtual machine, or a PC that also runs Linux, the clock may be set to UTC instead.
+To measure how long something takes, use `uptime_ms()`.
 
 ## Drawing on the screen
 

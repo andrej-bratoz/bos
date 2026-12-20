@@ -30,6 +30,9 @@
 #define BOS_SYS_FUTEX_WAKE     20 /* (int* p, int count)                  threads woken          */
 #define BOS_SYS_REMOVE         21 /* (const char* path)                   0; a file or an empty directory */
 #define BOS_SYS_MKDIR          22 /* (const char* path)                   0                      */
+#define BOS_SYS_GET_DATE       23 /* (struct bos_date* out)               0; BOS_EIO = no clock     */
+#define BOS_SYS_FILE_INFO      24 /* (const char* path, struct bos_file_info* out) 0              */
+#define BOS_SYS_READ_DIR       25 /* (const char* path, uint64_t index, struct bos_file_info* out) 1 = entry, 0 = no more */
 
 /* For BOS_SYS_OPEN: one of the first three, plus any of the others. A file that is
  * open for writing can't be opened again, by anyone, until it is closed: BOS_EBUSY. */

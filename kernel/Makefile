@@ -22,12 +22,12 @@ CXX_SRCS = $(shell find . -name '*.cpp' | sed 's|^\./||')
 ASM_SRCS = $(shell find . -name '*.S'   | sed 's|^\./||')
 
 # Code shared with user space, compiled here with the kernel's flags.
-COMMON_SRCS = $(shell cd $(ROOT_DIR) && find common -name '*.cpp')
+COMMON_SRCS = $(shell cd $(ROOT_DIR) && find common -name '*.c' -o -name '*.cpp')
 
 OBJS = $(patsubst %.c,   $(OBJ_DIR)/%.c.o,   $(C_SRCS)) \
        $(patsubst %.cpp, $(OBJ_DIR)/%.cpp.o, $(CXX_SRCS)) \
        $(patsubst %.S,   $(OBJ_DIR)/%.S.o,   $(ASM_SRCS)) \
-       $(patsubst %.cpp, $(OBJ_DIR)/%.cpp.o, $(COMMON_SRCS))
+       $(patsubst %, $(OBJ_DIR)/%.o, $(COMMON_SRCS))
 DEPS = $(OBJS:.o=.d)
 
 .PHONY: all clean
@@ -44,6 +44,13 @@ $(OBJ_DIR)/%.c.o: %.c
 $(OBJ_DIR)/%.cpp.o: %.cpp
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
+
+# Stop gcc from compiling the loop inside strlen() into a call to strlen().
+$(OBJ_DIR)/common/base/cstring.c.o: COMMON_FLAGS += -fno-tree-loop-distribute-patterns
+
+$(OBJ_DIR)/common/%.c.o: $(ROOT_DIR)/common/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -c $< -o $@
 
 $(OBJ_DIR)/common/%.cpp.o: $(ROOT_DIR)/common/%.cpp
 	@mkdir -p $(dir $@)

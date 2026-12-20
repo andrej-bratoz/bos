@@ -15,8 +15,8 @@ ISO        := $(BUILD_DIR)/binkOS.iso
 DISK       := $(BUILD_DIR)/disk.img
 DISK_MB    := 16
 
-# user/apps/hello/ -> _build/user/HELLO.ELF
-APP_NAMES  := $(shell ls -d user/apps/*/ | xargs -n1 basename | tr a-z A-Z)
+# user/apps/hello/ -> _build/user/HELLO.ELF, unless its app.mk gives another name
+include user/apps.mk
 APPS       := $(APP_NAMES:%=$(BUILD_DIR)/user/%.ELF)
 
 # The virtual machine's hard disk. Not in $(BUILD_DIR): `make clean` must not delete it.
@@ -46,7 +46,7 @@ $(APPS) &: FORCE
 
 # A FAT16 image with the programs plus everything in disk/. The folders are
 # prerequisites too, so removing a file or an app also rebuilds it.
-$(DISK): $(APPS) user/apps Makefile $(shell find disk | sed 's/ /\\ /g')
+$(DISK): $(APPS) user/apps $(wildcard user/apps/*/ user/apps/*/app.mk) Makefile $(shell find disk | sed 's/ /\\ /g')
 	rm -f $@
 	mformat -C -i $@ -T $$(( $(DISK_MB) * 2048 )) -h 16 -s 32 -c 4 -v BINKOS ::
 	mcopy -i $@ $(APPS) ::
@@ -69,11 +69,11 @@ $(ISO): $(KERNEL) $(DISK) $(ROOT_DIR)/boot/limine.conf $(LIMINE_FILES) $(LIMINE_
 
 # Create the hard disk, or update BinkOS on it. Your own files on it stay.
 hdd: $(KERNEL) $(APPS)
-	tools/make_hdd.sh $(BUILD_DIR) $(HDD)
+	tools/make_hdd.sh $(BUILD_DIR) $(HDD) $(APPS)
 
 # Start over with a new disk. Everything on the old one is lost.
 new-hdd: $(KERNEL) $(APPS)
-	tools/make_hdd.sh --new $(BUILD_DIR) $(HDD)
+	tools/make_hdd.sh --new $(BUILD_DIR) $(HDD) $(APPS)
 
 # `make run NEW_DISK=1` does the same before it starts.
 run:

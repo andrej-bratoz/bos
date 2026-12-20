@@ -19,6 +19,10 @@ namespace kernel::fs {
         // Where its directory entry is on the disk. Sector 0 for the root, which has none.
         uint32_t entry_sector = 0;
         uint32_t entry_index  = 0;
+        // Last change, as FAT stores it: year since 1980 << 9 | month << 5 | day
+        // and hour << 11 | minute << 5 | seconds / 2. Date 0 = unknown.
+        uint16_t modified_date = 0;
+        uint16_t modified_time = 0;
     };
 
     // Use `device` as the one mounted volume. False if it isn't FAT16.
@@ -28,6 +32,10 @@ namespace kernel::fs {
 
     // Calls `visit` for every entry of a directory.
     int list(const FileInfo& directory, void (*visit)(const FileInfo& entry));
+
+    // The index-th entry of a directory, counting from 0 in the order list() gives.
+    // 1 = found, 0 = there are fewer entries.
+    int entry_at(const FileInfo& directory, uint32_t index, FileInfo* out);
 
     // An open file with a read position.
     struct File {

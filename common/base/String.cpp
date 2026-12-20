@@ -1,49 +1,5 @@
-#include <stdint.h>
-#include "lib/kString.h"
-
-// Implemented with rep-string instructions so GCC can't turn them back into
-// calls to themselves.
-extern "C" {
-    void* memcpy(void* dst, const void* src, size_t n) {
-        void* ret = dst;
-        __asm__ volatile ("rep movsb" : "+D"(dst), "+S"(src), "+c"(n) : : "memory");
-        return ret;
-    }
-
-    void* memmove(void* dst, const void* src, size_t n) {
-        if (dst <= src || (const char*)dst >= (const char*)src + n)
-            return memcpy(dst, src, n);
-        // overlapping, copy backwards
-        void* ret = dst;
-        char* d = (char*)dst + n - 1;
-        const char* s = (const char*)src + n - 1;
-        __asm__ volatile ("std; rep movsb; cld" : "+D"(d), "+S"(s), "+c"(n) : : "memory");
-        return ret;
-    }
-
-    void* memset(void* dst, int value, size_t n) {
-        void* ret = dst;
-        __asm__ volatile ("rep stosb" : "+D"(dst), "+c"(n) : "a"(value) : "memory");
-        return ret;
-    }
-
-    int memcmp(const void* a, const void* b, size_t n) {
-        const unsigned char* x = (const unsigned char*)a;
-        const unsigned char* y = (const unsigned char*)b;
-        for (size_t i = 0; i < n; i++) {
-            if (x[i] != y[i])
-                return x[i] < y[i] ? -1 : 1;
-        }
-        return 0;
-    }
-
-    size_t strlen(const char* s) {
-        size_t n = 0;
-        while (s[n])
-            n++;
-        return n;
-    }
-}
+#include "base/String.h"
+#include "base/cstring.h"
 
 namespace kstd {
     string::string(const char* ch) {
@@ -52,6 +8,14 @@ namespace kstd {
         memset(m_memory,0,m_size +1);
         memcpy(m_memory, ch, m_size);
     }
+
+    string::string(char ch) {
+        m_size = sizeof(char);
+        m_memory = new char[m_size + 1];
+        memset(m_memory, 0, m_size +1);
+        memcpy(m_memory, &ch, m_size);
+    }
+
     string::string(const string& othr) {
         m_size = othr.m_size;
         m_memory = new char[othr.m_size + 1];
@@ -105,9 +69,25 @@ namespace kstd {
         m_size = m_size + other.m_size;
     }
 
+    bool string::equals(const kstd::string& other) const {
+        if(other.length() != length()) return false;
+        for(int i = 0; i < length(); i++) {
+            if(other.at(i) != at(i)) return false;
+        }
+        return true;
+    }
+
     char string::operator[](uint32_t value) {
         return m_memory[value];
     }
 
+    bool string::operator==(const string& other) {
+        return equals(other);        
+    }
+
+    bool string::operator!=(const string& other) {
+        return !equals(other);        
+    }
+
     const char* string::c_str() const { return m_memory ? m_memory : ""; }
-};
+}
