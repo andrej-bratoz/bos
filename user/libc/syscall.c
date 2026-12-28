@@ -8,14 +8,21 @@
 
 __thread int errno;
 
-static long syscall3(long number, long a, long b, long c) {
+/* Up to six arguments, in the registers bos/syscall.h names. */
+static long syscall6(long number, long a, long b, long c, long d, long e, long f) {
+    register long r10 __asm__("r10") = d;
+    register long r8  __asm__("r8")  = e;
+    register long r9  __asm__("r9")  = f;
     long result;
     __asm__ volatile ("int %1"
                       : "=a"(result)
-                      : "i"(BOS_SYSCALL_VECTOR), "a"(number), "D"(a), "S"(b), "d"(c)
+                      : "i"(BOS_SYSCALL_VECTOR), "a"(number), "D"(a), "S"(b), "d"(c),
+                        "r"(r10), "r"(r8), "r"(r9)
                       : "memory");
     return result;
 }
+
+static long syscall3(long number, long a, long b, long c) { return syscall6(number, a, b, c, 0, 0, 0); }
 
 /* Turns the kernel's -BOS_E... into the C convention. */
 static long check(long result) {
@@ -32,6 +39,7 @@ int open(const char* path, int flags)                  { return (int)check(sysca
 int close(int fd)                                      { return (int)check(syscall3(BOS_SYS_CLOSE, fd, 0, 0)); }
 int remove(const char* path)                           { return (int)check(syscall3(BOS_SYS_REMOVE, (long)path, 0, 0)); }
 int unlink(const char* path)                           { return remove(path); }
+int rename(const char* from, const char* to)          { return (int)check(syscall3(BOS_SYS_RENAME, (long)from, (long)to, 0)); }
 int mkdir(const char* path, mode_t mode)               { (void)mode; return (int)check(syscall3(BOS_SYS_MKDIR, (long)path, 0, 0)); }
 int file_info(const char* path, struct bos_file_info* out) { return (int)check(syscall3(BOS_SYS_FILE_INFO, (long)path, (long)out, 0)); }
 int read_dir(const char* path, int index, struct bos_file_info* out) {

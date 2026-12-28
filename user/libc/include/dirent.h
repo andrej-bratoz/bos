@@ -3,7 +3,7 @@
        DIR* d = opendir("/docs");
        struct dirent* e;
        while ((e = readdir(d)))
-           printf("%s%s\n", e->d_name, e->d_type == DT_DIR ? "/" : "");
+           printf("%s%s\n", e->d_path, e->d_type == DT_DIR ? "/" : "");
        closedir(d);
 */
 #pragma once
@@ -18,7 +18,8 @@ extern "C" {
 #define DT_REG     8
 
 struct dirent {
-    char          d_name[13];   /* 8.3, upper case */
+    char          d_name[256];  /* UTF-8, up to 255 bytes */
+    char          d_path[512];  /* the folder given to opendir, "/" and d_name: "/docs/a.txt" */
     unsigned char d_type;       /* DT_DIR or DT_REG */
     struct bos_file_info d_info; /* size and date too, without calling stat */
 };

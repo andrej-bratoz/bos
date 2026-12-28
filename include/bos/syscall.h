@@ -1,7 +1,9 @@
 /* System call ABI, shared by the kernel and user programs. Plain C.
  *
- * int $0x80 with the number in rax and arguments in rdi, rsi, rdx.
- * The result comes back in rax; a negative value is -BOS_E... (bos/error.h).
+ * int $0x80 with the number in rax and up to six arguments in rdi, rsi, rdx,
+ * r10, r8, r9 (r10 instead of rcx, which the faster `syscall` instruction
+ * would overwrite). The result comes back in rax; a negative value is
+ * -BOS_E... (bos/error.h).
  * All other registers are preserved. Never renumber: add at the end. */
 #pragma once
 
@@ -33,6 +35,7 @@
 #define BOS_SYS_GET_DATE       23 /* (struct bos_date* out)               0; BOS_EIO = no clock     */
 #define BOS_SYS_FILE_INFO      24 /* (const char* path, struct bos_file_info* out) 0              */
 #define BOS_SYS_READ_DIR       25 /* (const char* path, uint64_t index, struct bos_file_info* out) 1 = entry, 0 = no more */
+#define BOS_SYS_RENAME         26 /* (const char* from, const char* to)  0; a file replaces a file; neither may be open */
 
 /* For BOS_SYS_OPEN: one of the first three, plus any of the others. A file that is
  * open for writing can't be opened again, by anyone, until it is closed: BOS_EBUSY. */

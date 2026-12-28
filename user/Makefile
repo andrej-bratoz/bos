@@ -1,5 +1,5 @@
-# Builds every folder in user/apps into $(BUILD_DIR)/user/<NAME>.ELF, and every
-# folder in user/libs into $(BUILD_DIR)/user/<NAME>.LIB, a static library.
+# Builds every folder in user/apps into $(BUILD_DIR)/user/<name>.exe, and every
+# folder in user/libs into $(BUILD_DIR)/user/<name>.lib, a static library.
 # The name is that of the folder, unless its app.mk or lib.mk gives another one.
 # Invoked from the top-level Makefile, which exports CC, CXX, ROOT_DIR, BUILD_DIR.
 
@@ -28,14 +28,15 @@ LIBC_OBJS := $(LIBC_SRCS:%=$(OBJ)/%.o)
 # only programs that draw get the graphics code and the font.
 COMMON_SRCS := $(shell cd $(ROOT_DIR) && find common -name '*.c' -o -name '*.cpp') $(wildcard libcommon/*.cpp)
 COMMON_OBJS := $(COMMON_SRCS:%=$(OBJ)/%.o)
-COMMON_LIB  := $(OBJ)/libcommon.a
+COMMON_LIB  := $(OBJ)/common.lib
 # Stop gcc from compiling e.g. the loop inside strlen() into a call to strlen().
 $(OBJ)/libc/% $(OBJ)/common/base/cstring.c.o: COMMON_FLAGS += -fno-tree-loop-distribute-patterns
 
-# Names must work on a FAT disk, and two programs (or two libraries) can't share one.
+# Names: no spaces, because the prompt splits words there. Dots are fine ("nu.sql" ->
+# nu.sql.exe), except at the ends. Two programs, or two libraries, can't share one.
 check_names = $(foreach f,$($(1)_FOLDERS),\
-    $(if $(shell echo '$($(2)_$(f)_NAME)' | grep -xE '[A-Z0-9_-]{1,8}'),,\
-        $(error user/$(3)/$(f): the name "$($(2)_$(f)_NAME)" must be 1 to 8 letters, digits, - or _. Set $(1)_NAME in its $(2).mk))\
+    $(if $(shell echo '$($(2)_$(f)_NAME)' | grep -xE '[a-z0-9_-]([a-z0-9._-]{0,62}[a-z0-9_-])?'),,\
+        $(error user/$(3)/$(f): the name "$($(2)_$(f)_NAME)" must be 1 to 64 letters, digits, -, _ or dots, and not start or end with a dot. Set $(1)_NAME in its $(2).mk))\
     $(if $(word 2,$(filter $($(2)_$(f)_NAME),$($(1)_NAMES))),\
         $(error user/$(3)/$(f): there is another one called $($(2)_$(f)_NAME))))
 $(call check_names,APP,app,apps)
@@ -77,11 +78,11 @@ endef
 # A library: its objects in an archive. $(1) = folder.
 define LIB_RULES
 $(call SOURCE_RULES,libs,lib,$(1))
-$(OUT)/$(lib_$(1)_NAME).LIB: $$(lib_$(1)_OBJS) $$(lib_$(1)_STAMP) Makefile
+$(OUT)/$(lib_$(1)_NAME).lib: $$(lib_$(1)_OBJS) $$(lib_$(1)_STAMP) Makefile
 	@mkdir -p $$(dir $$@)
 	rm -f $$@
 	ar rcs $$@ $$(lib_$(1)_OBJS)
-all: $(OUT)/$(lib_$(1)_NAME).LIB
+all: $(OUT)/$(lib_$(1)_NAME).lib
 endef
 $(foreach f,$(LIB_FOLDERS),$(eval $(call LIB_RULES,$(f))))
 
@@ -89,14 +90,14 @@ $(foreach f,$(LIB_FOLDERS),$(eval $(call LIB_RULES,$(f))))
 # The libraries form a group with libcommon, so they may use each other in any order.
 define APP_RULES
 $(call SOURCE_RULES,apps,app,$(1))
-app_$(1)_LIBFILES := $$(app_$(1)_LIBS:%=$(OUT)/%.LIB)
-$(OUT)/debug/$(2).elf: $$(app_$(1)_OBJS) $$(app_$(1)_STAMP) $$(app_$(1)_LIBFILES) $(LIBC_OBJS) $(COMMON_LIB) user.ld Makefile
+app_$(1)_LIBFILES := $$(app_$(1)_LIBS:%=$(OUT)/%.lib)
+$(OUT)/debug/$(2).exe: $$(app_$(1)_OBJS) $$(app_$(1)_STAMP) $$(app_$(1)_LIBFILES) $(LIBC_OBJS) $(COMMON_LIB) user.ld Makefile
 	@mkdir -p $$(dir $$@)
 	$(CC) $(LDFLAGS) -o $$@ $$(app_$(1)_OBJS) $(LIBC_OBJS) \
 		-Wl,--start-group $$(app_$(1)_LIBFILES) $(COMMON_LIB) -Wl,--end-group -lgcc
-$(OUT)/$(app_$(1)_NAME).ELF: $(OUT)/debug/$(2).elf
+$(OUT)/$(app_$(1)_NAME).exe: $(OUT)/debug/$(2).exe
 	objcopy --strip-all $$< $$@
-all: $(OUT)/$(app_$(1)_NAME).ELF
+all: $(OUT)/$(app_$(1)_NAME).exe
 endef
 $(foreach f,$(APP_FOLDERS),$(eval $(call APP_RULES,$(f),$(call lower,$(app_$(f)_NAME)))))
 

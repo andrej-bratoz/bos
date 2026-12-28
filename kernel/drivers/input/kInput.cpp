@@ -125,7 +125,7 @@ namespace kernel::input {
     bool poll(bos_event* out) {
         for (;;) {
             *out = {};
-            bool found = next_mouse_event(out);
+            bool found = next_mouse_event(out) || keyboard_pending(out);
             if (!found) {
                 RawInput raw;
                 if (!pop(&raw))

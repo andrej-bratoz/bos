@@ -1,5 +1,5 @@
 #include "fs/kPartition.h"
-#include "fs/kFat.h"
+#include "fs/kVfs.h"
 #include "lib/kStdIO.h"
 #include "base/cstring.h"
 
@@ -12,6 +12,7 @@ namespace {
         Partition(BlockDevice& disk, uint64_t first, uint64_t count)
             : m_disk(disk), m_first(first), m_count(count) {}
 
+        uint32_t sector_size() const override { return m_disk.sector_size(); }
         uint64_t sector_count() const override { return m_count; }
         bool read(uint64_t sector, uint32_t count, void* out) override {
             return in_range(sector, count) && m_disk.read(m_first + sector, count, out);
@@ -42,25 +43,32 @@ namespace {
 
     constexpr uint32_t kTableOffset = 446;      // in sector 0, after the boot code
 
-    bool is_fat16(uint8_t type) { return type == 0x04 || type == 0x06 || type == 0x0E; }
+    // The type byte is only a hint: the drivers look at what is in the partition.
+    // These hold nothing to look at: free, or tables of more partitions (unsupported).
+    bool is_skipped(uint8_t type) { return type == 0x00 || type == 0x05 || type == 0x0F || type == 0x85; }
 }
 
 namespace kernel::fs {
-    bool mount_partition(BlockDevice& disk) {
-        uint8_t sector[kSectorSize];
-        if (!disk.read(0, 1, sector) || sector[510] != 0x55 || sector[511] != 0xAA)
-            return false;
+    bool mount_partition(BlockDevice& disk, const char* at) {
+        // The table is in the first 512 bytes; its numbers count the disk's sectors.
+        uint8_t* sector = new uint8_t[disk.sector_size()];
+        bool found = disk.read(0, 1, sector) && sector[510] == 0x55 && sector[511] == 0xAA;
         TableEntry entries[4];
         memcpy(entries, sector + kTableOffset, sizeof(entries));
+        delete[] sector;
+        if (!found)
+            return false;
+        uint64_t sectors_per_mib = 1024 * 1024 / disk.sector_size();
         for (int i = 0; i < 4; i++) {
             const TableEntry& e = entries[i];
-            if (!is_fat16(e.type) || (uint64_t)e.first_sector + e.sector_count > disk.sector_count())
+            if (is_skipped(e.type) || e.sector_count == 0 ||
+                (uint64_t)e.first_sector + e.sector_count > disk.sector_count())
                 continue;
             debug::SerialPrinter p;
-            p.print("Partition %d: sector %u, %u MiB\n", i + 1, e.first_sector,
-                    e.sector_count / (1024 * 1024 / kSectorSize));
+            p.print("Partition %d: type %x, sector %u, %lu MiB\n", i + 1, e.type, e.first_sector,
+                    e.sector_count / sectors_per_mib);
             Partition* partition = new Partition(disk, e.first_sector, e.sector_count);
-            if (mount(*partition))
+            if (mount_device(*partition, at))
                 return true;
             delete partition;
         }

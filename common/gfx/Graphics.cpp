@@ -1,5 +1,7 @@
 #include "gfx/Graphics.h"
 #include "platform.h"
+#include "base/cstring.h"
+#include "base/utf8.h"
 
 namespace {
     inline int min(int a, int b) { return a < b ? a : b; }
@@ -264,11 +266,11 @@ namespace gfx {
 
     // ---- text ---------------------------------------------------------------
 
-    void Graphics::glyph(int x, int y, unsigned char ch, uint32_t fg, const uint32_t* bg) {
+    void Graphics::glyph(int x, int y, uint32_t code, uint32_t fg, const uint32_t* bg) {
         const Font& f = *m_font;
         if (!Rect{ x, y, f.width, f.height }.intersect(m_clip).w)
             return;
-        const uint8_t* rows = f.glyph(ch);
+        const uint8_t* rows = f.glyph(code);
         for (int gy = 0; gy < f.height; gy++) {
             const uint8_t* bits = rows + gy * f.row_bytes;
             for (int gx = 0; gx < f.width; gx++) {
@@ -283,24 +285,27 @@ namespace gfx {
 
     void Graphics::text(int x, int y, const char* s, uint32_t fg, const uint32_t* bg) {
         int cx = x;
-        for (; *s; s++) {
-            if (*s == '\n') {
+        size_t length = strlen(s);
+        for (size_t i = 0; i < length;) {
+            uint32_t code;
+            i += utf8_decode(s + i, length - i, &code);
+            if (code == '\n') {
                 cx = x;
                 y += m_font->height;
                 continue;
             }
-            glyph(cx, y, (unsigned char)*s, fg, bg);
+            glyph(cx, y, code, fg, bg);
             cx += m_font->width;
         }
     }
 
-    void Graphics::draw_char(int x, int y, unsigned char ch, Color fg) {
-        glyph(x, y, ch, m_target.pack(fg), nullptr);
+    void Graphics::draw_char(int x, int y, uint32_t code, Color fg) {
+        glyph(x, y, code, m_target.pack(fg), nullptr);
     }
 
-    void Graphics::draw_char(int x, int y, unsigned char ch, Color fg, Color bg) {
+    void Graphics::draw_char(int x, int y, uint32_t code, Color fg, Color bg) {
         uint32_t b = m_target.pack(bg);
-        glyph(x, y, ch, m_target.pack(fg), &b);
+        glyph(x, y, code, m_target.pack(fg), &b);
     }
 
     void Graphics::draw_text(int x, int y, const char* s, Color fg) {
@@ -314,8 +319,11 @@ namespace gfx {
 
     int Graphics::text_width(const char* s) const {
         int widest = 0, cur = 0;
-        for (; *s; s++) {
-            if (*s == '\n') {
+        size_t length = strlen(s);
+        for (size_t i = 0; i < length;) {
+            uint32_t code;
+            i += utf8_decode(s + i, length - i, &code);
+            if (code == '\n') {
                 cur = 0;
                 continue;
             }

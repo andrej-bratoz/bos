@@ -3,10 +3,12 @@
 #include "arch/x86_64/kCpu.h"
 #include "arch/x86_64/kUser.h"
 #include "console/kConsole.h"
+#include "console/kConsoleObject.h"
 #include "core/kPanic.h"
 #include "drivers/input/kInput.h"
 #include "drivers/serial/kSerial.h"
 #include "drivers/video/kFramebuffer.h"
+#include "fs/kVfs.h"
 #include <bos/syscall.h>
 #include "lib/kStdIO.h"
 #include "base/cstring.h"
@@ -80,7 +82,10 @@ namespace {
         }
     }
 
-    int load_file(const char* path, LoadedImage* image) {
+    // The whole file, in kernel memory. The caller frees *data. This may sleep
+    // (on the disk, or on the VFS lock), so never call it inside another process's
+    // address space: the scheduler would switch back to the thread's own.
+    int read_file(const char* path, uint8_t** data, size_t* size) {
         fs::File file;
         int error = fs::open(path, &file);
         if (error)
@@ -89,13 +94,17 @@ namespace {
             return -BOS_ENOEXEC;
         if (!enough_memory(file.info.size / mm::kPageSize))
             return -BOS_ENOMEM;
-        uint8_t* data = (uint8_t*)mm::kmalloc(file.info.size);
-        if (!data)
+        *data = (uint8_t*)mm::kmalloc(file.info.size);
+        if (!*data)
             return -BOS_ENOMEM;
-        int64_t n = fs::read(&file, data, file.info.size);
-        error = n < 0 ? (int)n : elf_load(data, file.info.size, image);
-        mm::kfree(data);
-        return error;
+        int64_t n = fs::read(&file, *data, file.info.size);
+        if (n != (int64_t)file.info.size) {
+            mm::kfree(*data);
+            *data = nullptr;
+            return n < 0 ? (int)n : -BOS_EIO;
+        }
+        *size = file.info.size;
+        return 0;
     }
 
     // Puts the strings and the argv array at the top of the stack.
@@ -159,17 +168,15 @@ namespace {
     void finish_process() {
         Process* p = current();
         if (g_display_owner == p) {
-            // This is device memory, not RAM: it must be gone before
-            // vmm_destroy_space() frees everything that is still mapped.
-            if (p->framebuffer_mapped)
-                mm::vmm_unmap(kUserFramebuffer, framebuffer_mapped_size());
             g_display_owner = nullptr;
             input::flush();                 // keys meant for the program, not for the prompt
             console::set_visible(true);
         }
-        for (Process::OpenFile& file : p->files)
-            if (file.open)
-                close_file(&file);
+        for (Object*& handle : p->handles)
+            if (handle) {
+                handle->release();
+                handle = nullptr;
+            }
         for (Process* child = g_processes; child; child = child->next)
             if (child->parent == p)
                 child->parent = &g_kernel;
@@ -205,19 +212,36 @@ namespace kernel::proc {
 
     Process* current() { return sched::current()->process; }
 
-    bool file_is_open(const fs::FileInfo& info, bool for_writing) {
-        for (Process* p = g_processes; p; p = p->next)
-            for (const Process::OpenFile& f : p->files)
-                if (f.open && f.file.info.entry_sector == info.entry_sector &&
-                    f.file.info.entry_index == info.entry_index &&
-                    (!for_writing || (f.flags & (BOS_O_WRONLY | BOS_O_RDWR))))
-                    return true;
+    // ---- handles ---------------------------------------------------------------
+
+    bool has_free_handle() {
+        for (Object* h : current()->handles)
+            if (!h)
+                return true;
         return false;
     }
 
-    int close_file(Process::OpenFile* file) {
-        file->open = false;
-        return file->flags & (BOS_O_WRONLY | BOS_O_RDWR) ? fs::flush() : 0;
+    int add_handle(Object* object) {
+        Process* p = current();
+        for (int fd = 0; fd < kMaxHandles; fd++)
+            if (!p->handles[fd]) {
+                p->handles[fd] = object;
+                return fd;
+            }
+        object->release();
+        return -BOS_EMFILE;
+    }
+
+    Object* handle(int fd) {
+        return fd >= 0 && fd < kMaxHandles ? current()->handles[fd] : nullptr;
+    }
+
+    int close_handle(int fd) {
+        Object* object = handle(fd);
+        if (!object)
+            return -BOS_EBADF;
+        current()->handles[fd] = nullptr;
+        return object->release();
     }
 
     int user_alloc(uint64_t virt, uint64_t size, uint32_t map_flags) {
@@ -249,18 +273,31 @@ namespace kernel::proc {
         p->pid = g_next_pid++;
         p->group = parent == &g_kernel ? p->pid : parent->group;
         p->space = mm::vmm_create_space();
+        // stdin, stdout and stderr: the parent's, or the console at the prompt.
+        for (int fd = 0; fd < 3; fd++) {
+            Object* h = parent->handles[fd] ? parent->handles[fd] : console::object();
+            h->retain();
+            p->handles[fd] = h;
+        }
 
-        // Fill the new address space from the inside.
-        uint64_t old_space = mm::vmm_current_space();
-        mm::vmm_switch(p->space);
+        // Read the file first: that may sleep. Then fill the new address space from
+        // the inside, which doesn't.
+        uint8_t* data = nullptr;
+        size_t size = 0;
+        int error = read_file(path, &data, &size);
         LoadedImage image;
         uint64_t sp = stack_top(0);
-        int error = load_file(path, &image);
-        if (!error)
-            error = alloc_stack(0);
-        if (!error)
-            error = push_args(argc, argv, &sp);
-        mm::vmm_switch(old_space);
+        if (!error) {
+            uint64_t old_space = mm::vmm_current_space();
+            mm::vmm_switch(p->space);
+            error = elf_load(data, size, &image);
+            if (!error)
+                error = alloc_stack(0);
+            if (!error)
+                error = push_args(argc, argv, &sp);
+            mm::vmm_switch(old_space);
+        }
+        mm::kfree(data);
 
         if (!error) {
             p->heap_end = p->heap_mapped = image.end;
@@ -270,6 +307,9 @@ namespace kernel::proc {
                 error = -BOS_ENOMEM;
         }
         if (error) {
+            for (Object* h : p->handles)
+                if (h)
+                    h->release();
             mm::vmm_destroy_space(p->space);
             delete p;
             return error;
@@ -436,8 +476,9 @@ namespace kernel::proc {
         int error = claim_display();
         if (error || current()->framebuffer_mapped)
             return error;
+        // Device memory, not RAM: borrowed, so vmm_destroy_space() leaves it.
         if (!mm::vmm_map(kUserFramebuffer, framebuffer_first_page(), framebuffer_mapped_size(),
-                         mm::kMapWrite | mm::kMapUser))
+                         mm::kMapWrite | mm::kMapUser | mm::kMapBorrowed))
             return -BOS_ENOMEM;
         current()->framebuffer_mapped = true;
         console::set_visible(false);

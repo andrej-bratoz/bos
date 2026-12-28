@@ -55,8 +55,9 @@ namespace gfx {
         // Text. Without bg the background stays untouched. '\n' starts a new line.
         void set_font(const Font& f) { m_font = &f; }
         const Font& font() const { return *m_font; }
-        void draw_char(int x, int y, unsigned char ch, Color fg);
-        void draw_char(int x, int y, unsigned char ch, Color fg, Color bg);
+        // One character, by its Unicode code point. Text is UTF-8.
+        void draw_char(int x, int y, uint32_t code, Color fg);
+        void draw_char(int x, int y, uint32_t code, Color fg, Color bg);
         void draw_text(int x, int y, const char* s, Color fg);
         void draw_text(int x, int y, const char* s, Color fg, Color bg);
         int  text_width(const char* s) const;       // widest line, in pixels
@@ -69,7 +70,7 @@ namespace gfx {
                 m_target.row(y)[x] = px;
         }
         void ellipse(int cx, int cy, int rx, int ry, uint32_t px, bool fill);
-        void glyph(int x, int y, unsigned char ch, uint32_t fg, const uint32_t* bg);
+        void glyph(int x, int y, uint32_t code, uint32_t fg, const uint32_t* bg);
         void text(int x, int y, const char* s, uint32_t fg, const uint32_t* bg);
 
         Surface     m_target;

@@ -40,7 +40,7 @@ int get_event(struct bos_event* out, int timeout_ms);
 
 /* ---- processes ------------------------------------------------------------- */
 
-/* Start a program, e.g. spawn("hello.elf", NULL). argv works as in main(), ends
+/* Start a program, e.g. spawn("hello.exe", NULL). argv works as in main(), ends
    with NULL, and may be NULL for no arguments. Returns the process id, or -1. */
 int spawn(const char* path, char* const argv[]);
 

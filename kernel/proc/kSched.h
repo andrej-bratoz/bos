@@ -7,7 +7,9 @@
 // Rule that keeps the rest of the kernel simple: kernel code is never preempted.
 // A thread only gives up the CPU when it is about to return to ring 3, or when it
 // calls block() or yield(). Only interrupt handlers can come in between, so only
-// data shared with those needs protection (arch::InterruptsOff).
+// data shared with those needs protection (arch::InterruptsOff). Data that a
+// thread works on while it might block, like the filesystem's, takes a
+// kernel::Mutex (proc/kMutex.h).
 namespace kernel::proc { struct Process; }
 
 namespace kernel::sched {
@@ -16,7 +18,7 @@ namespace kernel::sched {
     struct Thread {
         arch::FpuState fpu;             // first: needs 16-byte alignment
         uint64_t       sp;              // saved kernel stack pointer while not running
-        uint64_t       stack;           // kernel stack (lowest address), 0 = the boot stack
+        uint64_t       stack;           // kernel stack (lowest address), 0 = the bootloader's (only while booting)
         uint64_t       fs_base;
         proc::Process* process;
         Thread*        next;            // ring of all threads
@@ -36,6 +38,10 @@ namespace kernel::sched {
     void init(proc::Process* kernel_process);
 
     Thread* current();
+
+    // The thread that booted the kernel leaves the bootloader's stack for one
+    // like every other thread has, with a guard below it, and continues in `entry`.
+    [[noreturn]] void move_to_own_stack(void (*entry)());
 
     // nullptr if out of memory. Starts in ring 3 at rip with a, b as arguments.
     Thread* create_user_thread(proc::Process* process, uint64_t rip, uint64_t rsp, uint64_t a, uint64_t b);

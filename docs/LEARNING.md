@@ -61,7 +61,9 @@ What happens between pressing the power button and `kernel_main`:
    │  checks Limine's answers, copies them into a BootInfo
    ▼
  kernel_main(BootInfo)        kernel/core/kMain.cpp
-      serial → GDT → IDT → physical memory → heap → framebuffer → draw
+      serial → GDT → IDT → PIC → physical memory → page tables → Local APIC
+      → heap → framebuffer → timer → keyboard and mouse → console
+      → system calls, processes → disks and filesystems → the prompt
 ```
 
 A kernel is a program that runs with **no one underneath it**: no libc, no
@@ -136,7 +138,7 @@ never sees a Limine type. If you ever switch to another bootloader (or boot
 via UEFI directly), only `entry.cpp` changes.
 
 ### In the code
-- `kernel/boot/entry.cpp`: the requests (framebuffer, memory map, HHDM), `kernel_main_bootstrap()`
+- `kernel/boot/entry.cpp`: the requests (framebuffer, memory map, HHDM, where the kernel was loaded, and modules: the disk image when booting from CD), `kernel_main_bootstrap()`
 - `kernel/boot/BootInfo.h`: what the kernel gets
 - `boot/limine.conf`: Limine's menu: which file to load, which protocol
 
@@ -173,7 +175,7 @@ units of 4 KiB **pages**.
  ├──────────────────────────────┤                    └─────────────┘
  │  (non-canonical hole)        │
  ├──────────────────────────────┤ 0x00007fffffffffff
- │ lower half: empty for now    │  ← future user programs (ring 3)
+ │ lower half: the program      │  ← each process has its own (ring 3)
  └──────────────────────────────┘ 0
 ```
 
@@ -184,8 +186,8 @@ Limine set up two important mappings for us:
    arbitrary physical memory: `mm::phys_to_virt(phys)` in `kernel/mm/kMemory.h`.
 
 "Higher half" means the kernel lives in the top part of the address space, and
-the bottom part is left for user programs. Every process later gets its own
-lower half, while the upper half (the kernel) is the same in all of them.
+the bottom part is left for user programs. Every process gets its own lower
+half, while the upper half (the kernel) is the same in all of them (chapter 15).
 
 ### Further reading
 - *Operating Systems: Three Easy Pieces* (OSTEP, free online): chapters **"Address Spaces"**, **"Introduction to Paging"**
@@ -229,8 +231,9 @@ Decoding one descriptor, `0x00AF9A000000FFFF` (kernel code):
 The user code segment is the same with DPL=3 (`0xFA`).
 
 **Why the order user-data, user-code?** The fast system call instruction
-`sysret` (used later) computes the user selectors from a single base value:
-SS = base + 8, CS = base + 16. So user data must come right before user code.
+`sysret` computes the user selectors from a single base value: SS = base + 8,
+CS = base + 16. So user data must come right before user code. BinkOS uses
+`int 0x80` for now, but the order is ready for a switch to `syscall`/`sysret`.
 
 **Why the far return trick?** You can't `mov` into `CS`. The only ways to
 change it are a far jump, far call, far return or `iret`. `gdt_init` pushes
@@ -261,8 +264,8 @@ and jump to a handler. There are three sources:
 - **Exceptions** (vectors 0–31): the CPU itself complains. Divide by zero = 0,
   invalid opcode = 6, general protection = 13, page fault = 14.
 - **Hardware interrupts (IRQs)**: a device wants attention (timer, keyboard).
-  We'll put them at vectors 32+ later.
-- **Software interrupts**: the `int n` instruction. `int 0x80` will be our
+  The PIC's are at vectors 32-47, message-signalled ones (MSI) at 48-63.
+- **Software interrupts**: the `int n` instruction. `int 0x80` is our
   system call.
 
 The **IDT** (Interrupt Descriptor Table) has 256 entries ("gates"), one per
@@ -311,9 +314,9 @@ the same shape. `kIsr.S` generates all 256 stubs with an assembler loop.
 **Faults vs traps.** This is why the breakpoint test can resume:
 - A **fault** (e.g. page fault) saves the `RIP` of the *faulting* instruction,
   so after fixing the cause, `iretq` retries it.
-- A **trap** (e.g. `int3`) saves the `RIP` of the *next* instruction. In the
-  boot log you saw `breakpoint at rip=ffffffff80000d08`. The `int3` itself was
-  at `...d07` (it's one byte), so execution continues after it.
+- A **trap** (e.g. `int3`) saves the `RIP` of the *next* instruction. The boot
+  log shows `IDT: breakpoint at rip=...`: that address is one past the `int3`
+  (it's one byte long), so execution continues after it.
 - An **abort** (double fault, machine check) can't be resumed.
 
 **Double faults and IST.** If the CPU faults *while trying to deliver* an
@@ -325,7 +328,10 @@ CPU resets. On a real machine that's a sudden reboot with no clue why. Giving
 **Page faults** put the address that was accessed into the `CR2` register,
 and the error code says why: bit 0 = protection violation (vs. not present),
 bit 1 = write, bit 2 = from user mode, bit 4 = instruction fetch. The panic
-dump decodes this.
+dump decodes this. Not every page fault is fatal: one in ring 3 ends only that
+program, and one inside a copy from or to a program's memory makes the copy
+fail (chapter 14). If `CR2` is in the guard below a kernel stack, the dump says
+"Kernel stack overflow" (chapter 15).
 
 ### In the code
 - `kernel/arch/x86_64/kIsr.S`: the 256 stubs, `isr_common`, `isr_stub_table`
@@ -337,7 +343,7 @@ dump decodes this.
 - Add `volatile int z = 0; int x = 1 / z;` after `idt_init()` → exception 0.
 - Add `*(volatile uint64_t*)0x1234 = 1;` → page fault with `CR2=1234`. Look up the faulting RIP with `addr2line` (chapter 10).
 - Add `__asm__ volatile("ud2");` → invalid opcode (6).
-- In the `on_breakpoint` handler, change `f->rax`, then read `rax` back after the `int3` with inline asm. That shows how a handler can return values, which is how syscalls will work.
+- In the `on_breakpoint` handler, change `f->rax`, then read `rax` back after the `int3` with inline asm. That shows how a handler can return values, which is how system calls work.
 
 ### Further reading
 - OSDev wiki: **"Interrupts"**, **"Interrupt Descriptor Table"**, **"Exceptions"**, **"Interrupt Service Routines"**
@@ -354,7 +360,8 @@ Physical RAM isn't one clean block. The firmware reports a **memory map**: a
 list of ranges with types. Your boot log prints it. Only `usable` ranges are
 free for us. Others hold the firmware, ACPI tables, the framebuffer, or our
 own kernel image. "Bootloader reclaimable" holds Limine's data (including the
-stack we're running on!) and can be reused once we stop depending on it.
+stack the kernel boots on) and could be reused once nothing depends on it any
+more; BinkOS doesn't reclaim it yet.
 
 The **PMM** (physical memory manager) hands out memory in **frames**: 4 KiB
 blocks of physical memory, matching the page size. It only answers "give me a
@@ -439,10 +446,11 @@ to them for struct copies and zeroing. `common/base/cstring.c` implements them w
 `rep movsb`/`rep stosb`. That's also so GCC can't "optimise" a hand-written
 copy loop into... a call to `memcpy` itself, which would recurse forever.
 
-**Not safe in interrupts (yet).** If an interrupt handler called `kmalloc`
-while the main code was in the middle of `kmalloc`, the list would be half
-updated and things would break. Later the heap needs a lock, or interrupts
-disabled while it works.
+**Not safe in interrupts.** If an interrupt handler called `kmalloc` while the
+main code was in the middle of `kmalloc`, the list would be half updated and
+things would break. So interrupt handlers never allocate. Threads don't get in
+each other's way either: kernel code is only switched away from where it blocks
+(chapter 15), and the heap never blocks.
 
 ### In the code
 - `kernel/mm/kHeap.h/.cpp`: `kmalloc`, `kfree`, `krealloc`, `kcalloc`, `heap_stats`
@@ -531,7 +539,9 @@ later be prevented from drawing outside its own area.
 with integers only. Walk along the line one pixel at a time, keeping an
 **error term**: how far the true line is from the pixel we're on. When the
 error passes a threshold, step in the other direction too. No division and no
-floating point, which matters because the kernel has no FPU enabled.
+floating point, which matters because the kernel is compiled without it
+(`-mno-sse`, chapter 1). Programs may use floating point: the kernel switches the
+FPU registers with the thread.
 
 **Midpoint ellipse** (`ellipse`). Same idea for curves: at each step there are
 two candidate pixels. Evaluate the ellipse equation at the *midpoint* between
@@ -547,8 +557,14 @@ top→middle edge to the middle→bottom edge halfway down.
 
 **Bitmap fonts.** Each character is a small grid of bits: Terminus 8x16 is 16
 bytes per glyph, one byte per row, most significant bit = leftmost pixel.
-`tools/psf2cpp.py` converts a Linux console font (PSF format) into a C++
-array, using the font's Unicode table to put glyphs in Latin-1 order.
+`tools/psf2cpp.py` converts Linux console fonts (PSF format) into a C++
+array, using each font's Unicode table. The first 256 glyphs are U+0000-U+00FF
+(Latin-1), so those are found by their number; the rest (`č`, `€`, `…`) follow
+with a sorted list of their codes, searched by `Font::find`. No single Terminus
+console font has every European letter, so it takes glyphs from several.
+
+**Text is UTF-8**: one byte for ASCII, two for `é` or `č`, three for `€`.
+`draw_text` decodes it (`common/base/utf8.c`) into code points, one glyph each.
 
 ### In the code
 - `kernel/drivers/video/kFramebuffer.*`: `Framebuffer` (describes, doesn't draw)
@@ -562,7 +578,7 @@ array, using the font's Unicode table to put glyphs in Latin-1 order.
 - Draw directly to `fb.surface()` instead of the back buffer. Do you see it build up?
 - Call `g.set_clip()` with a small rect before `draw_demo` draws everything, and watch it get cut.
 - Draw a line with Bresenham on paper (from (0,0) to (7,3)), tracking the error term by hand. It clicks after one try.
-- Generate a different font: `tools/psf2cpp.py /usr/share/consolefonts/Lat15-TerminusBold16.psf.gz g_font_terminus16 > common/gfx/fonts/FontTerminus16.cpp`
+- Generate a bold font: `tools/psf2cpp.py g_font_terminus16 /usr/share/consolefonts/{Lat15,Uni2,Vietnamese}-TerminusBold16.psf.gz > common/gfx/fonts/FontTerminus16.cpp`
 
 ### Further reading
 - Wikipedia: **"Bresenham's line algorithm"**, **"Midpoint circle algorithm"**
@@ -611,8 +627,10 @@ talk to the CPU directly; an **interrupt controller** sits in between:
  timer    ── IRQ 0 ─┐
  keyboard ── IRQ 1 ─┤   ┌────────────┐            ┌────────────┐          ┌─────┐
  ...                ├──▶│ 8259 PIC   │── INTR ───▶│ Local APIC │─────────▶│ CPU │ → IDT vector 32+n
- mouse    ── IRQ 12─┤   │ (2 chips)  │            │  LINT0     │          └─────┘
- disk     ── IRQ 14─┘   └────────────┘            └────────────┘
+ mouse    ── IRQ 12─┘   │ (2 chips)  │            │  LINT0     │          └─────┘
+                        └────────────┘            └────────────┘
+                                                        ▲
+ SATA (AHCI) ── MSI: a memory write to 0xFEE00000 ──────┘     → IDT vector 48+
                               ▲  EOI ("done") from the handler
 ```
 
@@ -668,8 +686,12 @@ page tables first (chapter 12).
 **PIC vs APIC.** The APIC (Local APIC per core + I/O APIC in the chipset) is
 the modern replacement: needed for multiple cores and for PCI devices' MSI
 interrupts. It's configured through memory-mapped registers and ACPI tables.
-We start with the PIC because it's simpler, and switch later. The first step
-of that switch is masking the PIC completely.
+BinkOS keeps the PIC for the legacy devices (timer, keyboard, mouse), because
+it's simpler. **MSI** already goes straight to the Local APIC: a PCI device
+raises an interrupt by writing a vector number to an address in `0xFEE00000`
+(`arch::msi_allocate`, `pci::enable_msi`), and the handler acknowledges it with
+the APIC's EOI register instead of the PIC's. The disk interrupts that way
+(chapter 14). There is no I/O APIC driver yet.
 
 ### In the code
 - `kernel/arch/x86_64/io.h`: `io_wait()`
@@ -701,7 +723,7 @@ is split into four 9-bit indices (9 bits = 0..511) and a 12-bit offset into
 the final 4 KiB page:
 
 ```
- virtual address 0xffffffff80001840   (the int3 in kernel_main)
+ virtual address 0xffffffff80001840   (somewhere in the kernel's code)
 
   63      48 47   39 38   30 29   21 20   12 11        0
  ┌──────────┬───────┬───────┬───────┬───────┬───────────┐
@@ -730,7 +752,7 @@ level, of the page) in bits 12–51, plus flags. See `arch/x86_64/kPaging.h`:
 
 **Huge pages pay off.** 512 MiB of RAM mapped with 4 KiB pages needs 256 page
 tables (1 MiB). With 2 MiB pages it needs one PD per GiB. Our whole setup
-takes **40 KiB** of tables. Big pages also mean fewer TLB entries. `vmm_map`
+takes **about 48 KiB** of tables (the boot log prints the number). Big pages also mean fewer TLB entries. `vmm_map`
 uses a 2 MiB page whenever the virtual address, physical address and
 remaining length all line up, and falls back to 4 KiB pages otherwise.
 
@@ -766,9 +788,9 @@ Without it, ring 0 ignores the Writable bit.
 
 **The HHDM, rebuilt.** We map every RAM-like region from the memory map at
 `phys + hhdm_offset`: usable, bootloader-reclaimable, kernel, ACPI and the
-framebuffer. Reserved ranges stay unmapped. The **lower half stays completely
-empty**, so a null pointer now faults instead of quietly reading physical
-address 0.
+framebuffer. Reserved ranges stay unmapped. The kernel's own **lower half
+stays completely empty**, so a null pointer faults instead of quietly reading
+physical address 0. (Programs get their lower halves in chapter 14.)
 
 **MMIO: memory-mapped I/O.** Some devices are controlled by reading and
 writing special addresses instead of `inb`/`outb` ports. The Local APIC's
@@ -782,8 +804,19 @@ Since the page tables exist now, `lapic_enable_pic` can read the APIC's `LVT0`
 register. It first prints the old value, `00018700` (masked), the same value `info lapic`
 showed in chapter 11.
 
-**What's still missing** (on purpose, for later steps):
-- **Per-process address spaces.** Each process will get its own PML4 with its own lower half, while the upper half (kernel) is shared. A common trick is to pre-create all 256 upper-half PML4 entries once, so every address space can just copy them.
+**Address spaces.** Each process has its own PML4 (`vmm_create_space`). Its
+lower half is the program's; its upper half is a copy of the kernel's 256
+upper entries. Those point to the *same* lower-level tables, so whatever is
+mapped below them later shows up in every address space. Only a brand new
+upper entry wouldn't, so `walk` panics instead of making one once spaces have
+been copied, and `vmm_init` makes the one for kernel stacks up front.
+
+**Borrowed pages.** Tearing down a process frees every frame mapped in its
+lower half, except those whose entry has bit 9 set (`kPteBorrowed`, one of the
+bits the CPU leaves to the OS): device memory like the framebuffer, which
+belongs to someone else.
+
+**What's still missing:**
 - **Freeing page tables** when a range is unmapped.
 - **Write-combining** for the framebuffer (needs the PAT, Page Attribute Table). Today it uses the default caching, which is correct but slower on real hardware.
 - **Reclaiming** bootloader memory (Limine's old page tables, our boot stack).
@@ -791,7 +824,7 @@ showed in chapter 11.
 ### In the code
 - `kernel/arch/x86_64/kPaging.h`: entry bits, `table_index()`
 - `kernel/arch/x86_64/kCpu.h`: `read_cr3`/`write_cr3`, `invlpg`, `rdmsr`/`wrmsr`, `cpuid`
-- `kernel/mm/kVmm.h/.cpp`: `walk` (the core), `vmm_map`, `vmm_unmap`, `vmm_translate`, `vmm_map_mmio`, `vmm_init` (the five numbered steps)
+- `kernel/mm/kVmm.h/.cpp`: `walk` (the core), `vmm_map`, `vmm_unmap`, `vmm_translate`, `vmm_map_mmio`, address spaces, kernel stacks, `vmm_init` (the six numbered steps)
 - `kernel/linker.ld`: `__text_start`, `__rodata_start`, `__data_start`, ...
 - `kernel/core/kMain.cpp`: `vmm_init(boot)`; the Local APIC access is in `kernel/arch/x86_64/kApic.cpp`
 
@@ -802,7 +835,7 @@ Each of these should end in a page fault panic. Read the error code bits
 | Add before `heap_init()` | Expected |
 |---|---|
 | `*(volatile char*)"hello" = 1;` | error `0x3` (present + write): `.rodata` is read-only |
-| `*(volatile int*)nullptr;` | error `0x0` (not present), `CR2=0`: lower half is empty |
+| `*(volatile int*)nullptr;` | error `0x0` (not present), `CR2=0`: the kernel's lower half is empty |
 | `static uint8_t c[16] = {0xC3}; ((void(*)())c)();` | error `0x11` (present + instruction fetch): NX |
 
 **Watch a mapping being built.** `paging_demo()` in `kMain.cpp` prints, on
@@ -871,10 +904,26 @@ which QEMU also has. IRQ 12 is then only the signal that something is waiting.
 "released", and `E0` is a prefix for keys added after the original PC keyboard
 (arrows, right Ctrl). Shift state and layout are the kernel's job.
 
-**The lost wakeup.** "Queue empty? then `hlt`" has a hole: a key arriving
-between the two is slept through. So `sleep_until_input` checks with interrupts off
-and then runs `sti; hlt`. `sti` takes effect one instruction late, so nothing
-can get in between. The scheduler's blocking calls will face the same problem.
+**Layouts.** The key left of Enter is the same key on a US and a Slovenian
+keyboard; only the label differs (`\` or `ž`). So the driver works in positions,
+and a `Layout` (`kLayout.h`) is a table from position to character, in four
+layers: plain, Shift, AltGr (right Alt) and Shift+AltGr. Caps Lock acts as Shift,
+but only on letters. A **dead key** types nothing: it waits for the next key and
+combines with it (`ˇ` then `c` is `č`), using a table generated from Unicode's
+own data (`kCompose.cpp`). Space after it types the accent itself; anything it
+doesn't combine with types both.
+
+**The console speaks UTF-8.** A character may come in several `write` calls, a
+byte at a time, so the console keeps a small decoder (`utf8_feed`) and puts a
+character on the screen when its last byte arrives. A cell holds a code point.
+Line input stores what is typed as UTF-8, and Backspace removes a whole
+character (`utf8_previous`), not a byte.
+
+**The lost wakeup.** "Queue empty? then sleep" has a hole: a key arriving
+between the two is slept through. So `input::wait` checks with interrupts off
+and blocks (chapter 15) before turning them on again. At the bottom, the idle
+thread runs `sti; hlt`: `sti` takes effect one instruction late, so no interrupt
+can get in between and be missed.
 
 **The console** keeps a grid of cells in RAM and never reads the framebuffer,
 which is very slow to read. Scrolling shifts the grid and redraws only the
@@ -883,6 +932,7 @@ cells that changed.
 ### In the code
 - `kernel/arch/x86_64/kApic.cpp`, `kIrq.cpp`, `kPic.cpp` (`pic_check_spurious`)
 - `kernel/drivers/timer/kTimer.cpp`, `kernel/drivers/input/`: `kPs2` (controller), `kKeyboard`, `kMouse`, `kInput` (queue and events)
+- `kernel/drivers/input/kLayout.cpp` and `layouts/`: from key to character; `test/keyboard/` tries them
 - `kernel/console/kConsole.cpp`, and `kPrompt.cpp` with the command table
 - `kernel/lib/kStdIO.cpp`: `vformat`, the printf core shared by serial and console
 
@@ -890,12 +940,14 @@ cells that changed.
 - Add a command to `kCommands` in `kPrompt.cpp`, for example one that calls `sleep_ms`.
 - Remove the `pic_send_eoi` call in `kIrq.cpp`. The boot hangs in the first `sleep_ms`, after a single tick.
 - Print the raw bytes in `keyboard_decode` and press an arrow key, then Pause.
+- Make `~` a dead key on the Slovenian layout: add it to `dead` in `layouts/si.cpp`. Then `~` and `n` give `ñ`.
+- Write a layout for another keyboard (German: `y` and `z` swapped, `ö ä ü ß`, dead `^` and `´`). `make test` tells you if a row is too short.
 
 ### Further reading
 - OSDev wiki: **"Programmable Interval Timer"**, **"I8042 PS/2 Controller"**, **"PS/2 Keyboard"**
 
 ### What's next
-Chapter 14: a FAT ramdisk, then the ELF loader and ring 3.
+Chapter 14: the disk, the ELF loader and ring 3.
 
 ---
 
@@ -917,9 +969,16 @@ partition table, and the FAT volume starts where that says.
 
 **DMA.** The CPU doesn't copy the data. `ahci::Disk::run` writes a description of the
 command into RAM (what, which sectors, to which physical address), and sets one bit. The
-controller fetches the description, moves the data itself and clears the bit. We
-wait for that in a loop (*polling*). An interrupt would let other threads run meanwhile,
-but then two of them could be in the FAT code at once, which has no lock yet.
+controller fetches the description, moves the data itself and clears the bit. Then it
+interrupts. Meanwhile the thread that asked sleeps (`sched::block`) and others run; the
+interrupt handler wakes it. The interrupt is a *message* (MSI): the controller writes
+a number to a special address, which reaches the CPU's Local APIC as that vector,
+without the PIC or a shared interrupt line. The VFS's mutex keeps a second thread out
+of the FAT code while the first one sleeps. Without MSI the driver polls instead.
+
+**The cache.** FAT reads the same sectors over and over: the FAT itself, the
+directory it is looking in. `BlockCache` keeps the ones used last in memory and
+writes changed ones back on `flush`, or when it needs the room.
 
 **FAT** is an array with one 16-bit number per cluster (here 2 KiB): the number
 of the file's next cluster. A directory entry holds the name, the size and the
@@ -933,7 +992,7 @@ The other way round, a file could point to clusters that already belong to anoth
 
 **One writer.** Every open file has its own copy of the directory entry and its own place
 in the chain. If someone else made the file shorter, that place could be in a cluster that
-belongs to another file by now. So `open_file` (in `kSyscall.cpp`) allows either one
+belongs to another file by now. So `FileObject::open` (in `fs/kFileObject.cpp`) allows either one
 writer or any number of readers, and `remove` refuses open files.
 
 **ELF.** The loader only looks at the *program headers*: "put these file bytes
@@ -950,8 +1009,14 @@ stack from the TSS (`rsp0`), because the program's stack can't be trusted. A
 system call is `int 0x80`, whose gate is the only one ring 3 may use.
 
 **Never trust a pointer.** The kernel *can* write to its own memory, so
-`read(0, kernel_address, n)` would do it for the program. Every pointer goes
-through `vmm_user_accessible` first.
+`read(0, kernel_address, n)` would do it for the program. So every pointer is
+first checked to lie in the lower half (`mm::is_user_range`), and the kernel
+only reaches it through `mm::copy_from_user` and `mm::copy_to_user`. Those copy
+with one instruction (`rep movsb`, in `kUserCopy.S`) that is listed in a table: if
+it page faults, because the memory isn't mapped or is read-only, the fault
+handler finds it there and continues at a "fixup" that makes the copy report
+failure. Checking the page tables first instead would not be enough: another
+thread could unmap the memory between the check and the use.
 
 **Crashes and Ctrl+C.** An exception whose saved `CS` is ring 3 ends the program
 instead of panicking. Ctrl+C wakes the prompt, which marks the program as killed.
@@ -966,7 +1031,7 @@ That mark is checked on every way back to ring 3. The timer interrupts even
 
 ### Try it
 - In a program, write to address 0, call `cli`, or read `0xffffffff80000000`. Each ends differently.
-- `readelf -l _build/user/HELLO.ELF` shows what the loader sees.
+- `readelf -l _build/user/hello.exe` shows what the loader sees.
 - `mdir -i _build/disk.img ::` lists the disk from the host.
 
 ### Further reading
@@ -997,9 +1062,12 @@ interrupt puts its frame), the FPU/SSE registers and the FS base (thread-local s
 
 **Preemption.** The timer tick only sets a flag. The switch happens when an
 interrupt or system call is about to return to ring 3 (`before_return_to_user`). So
-kernel code never loses the CPU halfway, and the heap, FAT and console need no
-locks. The price: a long system call delays everyone, which is why
-`sys_write` works in chunks and calls `yield_if_needed`.
+kernel code never loses the CPU halfway, and the heap and the console need no
+locks. Code that *blocks* in the middle is different: the filesystem may wait for
+the disk, so the VFS takes a `kernel::Mutex` (`proc/kMutex.h`), which another thread
+waits for by sleeping. The price of no preemption: a long system call delays
+everyone, which is why writing to the console works in chunks and calls
+`yield_if_needed` (`console/kConsoleObject.cpp`).
 
 **Waiting.** `block(channel, deadline)` sleeps until someone calls `wake(channel)`. A
 channel is any address both agree on. Checking the condition and going to
@@ -1012,7 +1080,22 @@ is ever cut off in the middle. The last thread frees the address space, and the
 next thread to run frees the kernel stack the dead one was standing on.
 
 **Checked pointers go stale.** While one thread waits in a system call, another may exit,
-and its stack is unmapped. So `copy_to_user` checks at the moment of writing, not at the start.
+and its stack is unmapped. So the kernel doesn't check pointers ahead at all:
+`copy_to_user` just copies, and if the page isn't there, the page fault handler
+turns that into `EFAULT` (see "Never trust a pointer").
+
+**Guard pages.** Each kernel stack is 32 KiB, in a region of its own, with 32 KiB
+of nothing below it. A thread that uses more faults right there; the fault can't
+be handled on that stack, so the CPU takes the double fault, which has a stack of
+its own (IST), and the panic says "Kernel stack overflow". Without the gap, the
+stack would silently overwrite whatever memory came next.
+
+**Handles.** A file descriptor is an index into the process's table of
+`kernel::Object*` (`core/kObject.h`): an open file (`fs/kFileObject.cpp`) or the
+console (`console/kConsoleObject.cpp`). `read` and `write` call the object's
+virtual functions, so they work the same on both. Objects are counted: a new
+process shares handles 0-2 of the one that started it, and an object goes away
+with its last handle.
 
 **Futex.** A mutex is an integer in user memory, changed with atomic instructions. Only
 if it's taken do we need the kernel, to sleep: "wait, if the value is still 2". The
@@ -1034,7 +1117,7 @@ kernel compares and sleeps as one step, so an unlock can't be missed.
 - xv6 book: "Scheduling" (its `sleep`/`wakeup` is our `block`/`wake`)
 
 ### What's next
-Shared memory and messages, so that programs can give a window manager their pixels.
+Shared memory and messages between programs.
 
 ---
 
@@ -1052,7 +1135,7 @@ APIs; BinkOS builds them from the inside. This chapter connects the two.
 | `VirtualAlloc(MEM_RESERVE)` | Only bookkeeping: "this address range is taken". No page table entries yet. (BinkOS doesn't track reservations yet.) |
 | `VirtualAlloc(MEM_COMMIT)` + first touch | Windows maps lazily: the first access **page faults**, the kernel grabs a zeroed frame, maps it, and retries the instruction ("demand paging"). BinkOS maps eagerly: `pmm_alloc_page` + `vmm_map` right away. |
 | `PAGE_READONLY`, `PAGE_READWRITE`, `PAGE_EXECUTE_READ` | The Writable and No-Execute bits in the last page table entry (chapter 12). `VirtualProtect` = rewrite those bits + `invlpg`. |
-| Access violation `0xC0000005`, `__try/__except` | Hardware: page fault, exception 14 (chapter 5). The kernel's handler decides that the access is invalid and turns it into a *structured exception* delivered to the thread. BinkOS just panics. |
+| Access violation `0xC0000005`, `__try/__except` | Hardware: page fault, exception 14 (chapter 5). The kernel's handler decides that the access is invalid and turns it into a *structured exception* delivered to the thread. BinkOS ends the program instead (`... crashed: Page Fault at ...`); there are no exceptions to catch. |
 | Each process has its own address space | Each process gets its own PML4; switching processes writes `CR3` (chapter 15). |
 | User space = lower half, kernel = upper half (`0xFFFF8...`) | Exactly the same split (chapter 3). |
 | `HeapAlloc` / CRT `malloc` | A free-list allocator on top of pages, like `kmalloc` (chapter 7). |
@@ -1066,7 +1149,8 @@ APIs; BinkOS builds them from the inside. This chapter connects the two.
 |---|---|
 | Blue screen / `KeBugCheckEx` | `kPanic` and the exception dump (chapters 5, 8) |
 | HAL (`hal.dll`) | `kernel/arch/x86_64/`: the CPU and chipset specific part |
-| Interrupt Service Routine (ISR) | A handler registered with `irq_enable` |
+| Interrupt Service Routine (ISR) | A handler registered with `irq_enable`, or `msi_allocate` |
+| `ProbeForRead` + `__try` around user buffers | `mm::copy_from_user` / `copy_to_user`: a fault in the copy becomes `EFAULT` (chapter 14) |
 | DPC (Deferred Procedure Call) | The "keep handlers tiny" rule: the IRQ handler only queues work, and the rest runs later outside interrupt context (the keyboard's scancode queue, chapter 13) |
 | IRQL `PASSIVE_LEVEL` | Normal kernel code, interrupts on (`sti`) |
 | IRQL `DISPATCH_LEVEL` | All kernel code: a thread is only switched when it returns to ring 3 or waits (chapter 15) |
@@ -1078,12 +1162,10 @@ APIs; BinkOS builds them from the inside. This chapter connects the two.
 | Windows | Underneath / in BinkOS |
 |---|---|
 | `ntdll.dll` `Nt*` functions | Small stubs that load a number into `rax` and execute `syscall`. BinkOS: `int 0x80` stubs in `user/libc/syscall.c`. |
-| `HANDLE` | An index into the process's table of kernel objects (planned) |
-| PE executable (`.exe`) | ELF executable, loaded by the kernel's ELF loader (`proc/kElf.cpp`) |
-| `win32k.sys` | `kernel/gui`: windows, z-order, input routing, drawing (planned; see ARCHITECTURE.md) |
-| `GetMessage` / `DispatchMessage` | `gui_get_message()`: blocks until the kernel puts a message in the process's queue (planned) |
-| What happens under `GetMessage` when a key is pressed | keyboard → PIC/APIC → IDT → keyboard IRQ handler → queue → scheduler wakes the waiting thread → `gui_get_message` returns. That's roadmap phases 1–4, bottom to top. |
-| `explorer.exe` (desktop + taskbar) | `desktop.exe`: an ordinary process owning the desktop window (planned) |
+| `HANDLE` | A file descriptor: an index into the process's table of kernel objects (chapter 15) |
+| PE executable (`.exe`) | An ELF file, also named `.exe`, loaded by the kernel's ELF loader (`proc/kElf.cpp`). Static libraries are `.lib` here too, but are `ar` archives. |
+| `GetMessage` | `get_event()`: blocks until the kernel has a key or mouse event for the program |
+| What happens under `GetMessage` when a key is pressed | keyboard → PIC → Local APIC → IDT → keyboard IRQ handler → queue → `sched::wake` → the thread waiting in `get_event` runs and gets the event. |
 | `csrss.exe` / `smss.exe` / `wininit.exe` | `init`: the first user process, which starts the rest (planned) |
 
 ### The five mechanisms
@@ -1095,7 +1177,7 @@ Every OS on every CPU has them; only the bit layouts differ:
 2. **Interrupts**: how the CPU is pulled into the kernel (chapters 5, 11)
 3. **Paging**: whose memory is where, with which rules (chapter 12)
 4. **Device I/O**: port I/O (`inb`/`outb`) and memory-mapped I/O (chapters 11, 12)
-5. **System calls**: how user code asks the kernel for something (planned)
+5. **System calls**: how user code asks the kernel for something (chapter 14)
 
 Understand *what* each one is for. The bit layouts are reference material;
 nobody memorises them.

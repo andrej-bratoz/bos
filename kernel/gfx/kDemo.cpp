@@ -37,7 +37,7 @@ namespace kernel {
 
         const int ox = inner.x, oy = inner.y;
         g.draw_text(ox + 10, oy + 8, "Lines, rects, circles, ellipses, triangles,\n"
-                                     "gradients, bevels, blits and Latin-1 text: \xe9\xe8\xfc\xdf\xe7", colors::WindowText);
+                                     "gradients, bevels, blits and text: éèüßç čćđšž €", colors::WindowText);
 
         for (int i = 0; i <= 10; i++)
             g.draw_line(ox + 10, oy + 50, ox + 10 + i * 14, oy + 190, Color::lerp(colors::Red, colors::Blue, i * 25));

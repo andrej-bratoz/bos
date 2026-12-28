@@ -31,7 +31,7 @@ int main(int argc, char** argv) {
 
     char* first[]  = { argv[0], "child", "first", NULL };
     char* second[] = { argv[0], "child", "second", NULL };
-    if (spawn("parallel.elf", first) < 0 || spawn("parallel.elf", second) < 0) {
+    if (spawn("parallel.exe", first) < 0 || spawn("parallel.exe", second) < 0) {
         perror("spawn");
         return 1;
     }

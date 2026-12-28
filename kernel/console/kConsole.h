@@ -12,8 +12,10 @@ namespace kernel::console {
     int columns();
     int rows();
 
-    // Understands '\n', '\r', '\b' (moves left, erases nothing) and '\t'.
-    void putc(char c);
+    // Text is UTF-8: a character can take several putc()s, and appears with the
+    // last of its bytes. Understands '\n', '\r', '\b' (moves left one character,
+    // erases nothing) and '\t'. Other control characters are left out.
+    void putc(char byte);
     __attribute__((format(printf, 1, 2)))
     void print(const char* fmt, ...);
 

@@ -7,7 +7,7 @@
 #include "arch/x86_64/kIrq.h"
 #include "arch/x86_64/kApic.h"
 #include "arch/x86_64/kUser.h"
-#include "fs/kFat.h"
+#include "fs/kVfs.h"
 #include "fs/kPartition.h"
 #include "fs/kRamDisk.h"
 #include "drivers/disk/kAhci.h"
@@ -23,7 +23,9 @@
 #include "core/kPanic.h"
 #include "console/kConsole.h"
 #include "console/kPrompt.h"
+#include "proc/kSched.h"
 #include "drivers/input/kInput.h"
+#include "drivers/input/kKeyboard.h"
 #include "drivers/input/kMouse.h"
 #include "drivers/timer/kTimer.h"
 #include "base/String.h"
@@ -32,6 +34,29 @@
 kernel::Framebuffer* g_Framebuffer;
 
 namespace {
+    // The value of `name=value` among the words of the boot command line
+    // (`cmdline:` in limine.conf). False if it isn't there or doesn't fit.
+    bool boot_option(const char* cmdline, const char* name, char* out, size_t size) {
+        size_t name_length = strlen(name);
+        for (const char* word = cmdline; *word;) {
+            while (*word == ' ')
+                word++;
+            size_t length = 0;
+            while (word[length] && word[length] != ' ')
+                length++;
+            if (length > name_length && strncmp(word, name, name_length) == 0 && word[name_length] == '=') {
+                size_t value = length - name_length - 1;
+                if (value + 1 > size)
+                    return false;
+                memcpy(out, word + name_length + 1, value);
+                out[value] = '\0';
+                return true;
+            }
+            word += length;
+        }
+        return false;
+    }
+
     using namespace kernel;
 
     // #BP (int3) is used as a smoke test that the IDT works: log and continue.
@@ -161,7 +186,11 @@ void kernel_main(const kernel::BootInfo& boot) {
 
     bool keyboard, mouse;
     input::init(&keyboard, &mouse);
-    p.print("Keyboard: %s\n", keyboard ? "PS/2, IRQ 1" : "not found");
+    char layout[16];
+    if (boot_option(boot.cmdline, "keyb", layout, sizeof(layout)) && !input::set_layout(layout))
+        p.print("Keyboard: no layout '%s' (keyb= in limine.conf)\n", layout);
+    p.print("Keyboard: %s, layout %s (%s)\n", keyboard ? "PS/2, IRQ 1" : "not found",
+            input::layout().name, input::layout().description);
     p.print("Mouse: %s\n", !mouse ? "not found" : input::mouse_is_absolute() ?
             "PS/2, IRQ 12, absolute positions from the hypervisor" : "PS/2, IRQ 12");
 
@@ -176,12 +205,12 @@ void kernel_main(const kernel::BootInfo& boot) {
     bool disk = false;
     if (boot.disk_image) {
         p.print("Disk: %lu KiB image\n", boot.disk_size / 1024);
-        disk = fs::mount(*new fs::RamDisk(boot.disk_image, boot.disk_size));
+        disk = fs::mount_device(*new fs::RamDisk(boot.disk_image, boot.disk_size), "");
     } else {
-        // Started from a hard disk: use the first FAT16 partition there is.
+        // Started from a hard disk: use the first partition a filesystem driver knows.
         ahci::init();
         for (int i = 0; i < ahci::disk_count() && !disk; i++)
-            disk = fs::mount_partition(ahci::disk(i));
+            disk = fs::mount_partition(ahci::disk(i), "");
     }
 
     p.print("Free memory: %lu MiB\n", mm::pmm_free_page_count() * mm::kPageSize / (1024 * 1024));
@@ -208,5 +237,5 @@ void kernel_main(const kernel::BootInfo& boot) {
         console::print("No disk found.\n");
 
     // Never returns. It is the kernel's own thread; others run while it waits.
-    console::run_prompt();
+    sched::move_to_own_stack(console::run_prompt);
 }

@@ -12,4 +12,10 @@ namespace kernel::arch {
 
     // Set the handler for IRQ 0-15 and start delivering it.
     void irq_enable(uint8_t irq, IrqHandler handler);
+
+    // A message-signalled interrupt (MSI) for a device: it raises one by writing
+    // `data` to `address`, which goes straight to the CPU's Local APIC, without
+    // the PIC or a shared line. Hand both to pci::enable_msi(). False if there
+    // is no Local APIC or no vector left.
+    bool msi_allocate(IrqHandler handler, uint64_t* address, uint32_t* data);
 }

@@ -7,17 +7,16 @@
 #include "arch/x86_64/kCpu.h"
 #include "arch/x86_64/kIdt.h"
 #include "arch/x86_64/kUser.h"
-#include "console/kConsole.h"
-#include "console/kLineInput.h"
 #include "drivers/input/kInput.h"
-#include "drivers/serial/kSerial.h"
 #include "drivers/timer/kRtc.h"
 #include "drivers/timer/kTimer.h"
 #include "drivers/video/kFramebuffer.h"
-#include "fs/kFat.h"
+#include "fs/kFileObject.h"
+#include "fs/kVfs.h"
 #include "base/cstring.h"
 #include "mm/kHeap.h"
 #include "mm/kMemory.h"
+#include "mm/kUserMemory.h"
 #include "mm/kVmm.h"
 #include "proc/kProcess.h"
 
@@ -26,174 +25,48 @@ extern kernel::Framebuffer* g_Framebuffer;
 namespace {
     using namespace kernel;
 
-    // ---- user memory -----------------------------------------------------------
-    // Check a user pointer right before each use. A check from before a block()
-    // is worthless: another thread may have exited, and its stack with it.
-
-    bool copy_to_user(uint64_t to, const void* from, size_t size) {
-        if (!mm::vmm_user_accessible(to, size, true))
-            return false;
-        memcpy((void*)to, from, size);
-        return true;
-    }
-
-    // Returns the length, or -BOS_E... (EINVAL if it doesn't fit).
-    int copy_string_from_user(uint64_t from, char* to, size_t capacity) {
-        for (size_t i = 0; i < capacity; i++) {
-            if ((i == 0 || (from + i) % mm::kPageSize == 0) && !mm::vmm_user_accessible(from + i, 1, false))
-                return -BOS_EFAULT;
-            to[i] = *(const char*)(from + i);
-            if (!to[i])
-                return (int)i;
-        }
-        return -BOS_EINVAL;
-    }
+    using mm::copy_to_user;
+    using mm::copy_string_from_user;
 
     // timeout_ms as programs give it: negative = forever.
     uint64_t deadline_after(int64_t timeout_ms) {
         return timeout_ms < 0 ? sched::kNever : timer::uptime_ms() + timeout_ms;
     }
 
-    // ---- files and console -----------------------------------------------------
-
-    constexpr int kFirstFileFd = 3;
-
-    using OpenFile = proc::Process::OpenFile;
-
-    OpenFile* file_from_fd(int fd) {
-        proc::Process* p = proc::current();
-        int i = fd - kFirstFileFd;
-        return i >= 0 && i < proc::kMaxFiles && p->files[i].open ? &p->files[i] : nullptr;
-    }
-
-    int64_t read_console(uint64_t buffer, uint64_t size) {
-        proc::Process& p = *proc::current();
-        static bool busy;               // one reader at a time, or lines would mix
-        {
-            arch::InterruptsOff guard;
-            while (busy && !sched::killed())
-                sched::block(&busy, sched::kNever);
-        }
-        if (sched::killed())
-            return -BOS_EINTR;
-        if (p.line_position == p.line_length) {
-            if (proc::display_is_taken())
-                return -BOS_EBUSY;      // the keys belong to that program
-            char line[proc::Process::kMaxLine];
-            busy = true;
-            int length = console::read_line(line, sizeof(line) - 1);
-            busy = false;
-            sched::wake(&busy);
-            if (length < 0)
-                return -BOS_EINTR;
-            memcpy(p.line, line, length);
-            p.line[length] = '\n';
-            p.line_length = length + 1;
-            p.line_position = 0;
-        }
-        size_t n = p.line_length - p.line_position;
-        if (n > size)
-            n = size;
-        if (!copy_to_user(buffer, p.line + p.line_position, n))
-            return -BOS_EFAULT;
-        p.line_position += n;
-        return n;
-    }
+    // ---- handles ----------------------------------------------------------------
+    // What a handle stands for decides what read and write do (core/kObject.h).
 
     int64_t sys_read(int fd, uint64_t buffer, uint64_t size) {
-        if (!mm::vmm_user_accessible(buffer, size, true))
-            return -BOS_EFAULT;
-        if (size == 0)
-            return 0;
-        if (fd == BOS_STDIN)
-            return read_console(buffer, size);
-        OpenFile* f = file_from_fd(fd);
-        if (!f || (f->flags & BOS_O_WRONLY))
+        Object* object = proc::handle(fd);
+        if (!object)
             return -BOS_EBADF;
-        return fs::read(&f->file, (void*)buffer, size);     // never blocks
-    }
-
-    int64_t write_file(int fd, uint64_t buffer, uint64_t size) {
-        OpenFile* f = file_from_fd(fd);
-        if (!f || !(f->flags & (BOS_O_WRONLY | BOS_O_RDWR)))
-            return -BOS_EBADF;
-        if (!mm::vmm_user_accessible(buffer, size, false))
+        if (!mm::is_user_range(buffer, size))
             return -BOS_EFAULT;
-        if (f->flags & BOS_O_APPEND)
-            if (int error = fs::seek_end(&f->file))
-                return error;
-        return fs::write(&f->file, (const void*)buffer, size);      // never blocks
+        return size ? object->read(buffer, size) : 0;
     }
 
     int64_t sys_write(int fd, uint64_t buffer, uint64_t size) {
-        if (fd != BOS_STDOUT && fd != BOS_STDERR)
-            return write_file(fd, buffer, size);
-        // In chunks, so that a lot of text doesn't hold up the other threads.
-        constexpr uint64_t kChunk = 256;
-        uint64_t done = 0;
-        do {
-            uint64_t n = size - done < kChunk ? size - done : kChunk;
-            if (!mm::vmm_user_accessible(buffer + done, n, false))
-                return done ? (int64_t)done : -BOS_EFAULT;
-            for (uint64_t i = 0; i < n; i++) {
-                char c = ((const char*)buffer)[done + i];
-                console::putc(c);
-                debug::kSerialPutc(c);          // so output can be copied from the host
-            }
-            done += n;
-            if (done < size)
-                sched::yield_if_needed();
-        } while (done < size && !sched::killed());
-        return done;
-    }
-
-    int open_file(const char* path, int flags, fs::File* out) {
-        constexpr int kAccess = BOS_O_WRONLY | BOS_O_RDWR;
-        constexpr int kKnown  = kAccess | BOS_O_CREAT | BOS_O_EXCL | BOS_O_TRUNC | BOS_O_APPEND;
-        const bool writing = flags & kAccess;
-        if ((flags & ~kKnown) || (flags & kAccess) == kAccess ||
-            (!writing && (flags & (BOS_O_TRUNC | BOS_O_APPEND))))
-            return -BOS_EINVAL;
-
-        int error = fs::open(path, out);
-        if (error == -BOS_ENOENT && (flags & BOS_O_CREAT))
-            return fs::create(path, out);
-        if ((flags & BOS_O_CREAT) && (flags & BOS_O_EXCL) && (!error || error == -BOS_EISDIR))
-            return -BOS_EEXIST;
-        if (error)
-            return error;
-        // Either one writer or any number of readers (see fs/kFat.h).
-        if (proc::file_is_open(out->info, !writing))
-            return -BOS_EBUSY;
-        if (writing && out->info.read_only)
-            return -BOS_EACCES;
-        return flags & BOS_O_TRUNC ? fs::create(path, out) : 0;
+        Object* object = proc::handle(fd);
+        if (!object)
+            return -BOS_EBADF;
+        if (!mm::is_user_range(buffer, size))
+            return -BOS_EFAULT;
+        return size ? object->write(buffer, size) : 0;
     }
 
     int64_t sys_open(uint64_t user_path, int flags) {
-        proc::Process* p = proc::current();
         char path[proc::kMaxPath];
         int length = copy_string_from_user(user_path, path, sizeof(path));
         if (length < 0)
             return length;
-        for (int i = 0; i < proc::kMaxFiles; i++) {
-            OpenFile& f = p->files[i];
-            if (f.open)
-                continue;
-            int error = open_file(path, flags, &f.file);
-            if (error)
-                return error;
-            f.flags = flags;
-            f.open = true;
-            return i + kFirstFileFd;
-        }
-        return -BOS_EMFILE;
+        if (!proc::has_free_handle())
+            return -BOS_EMFILE;             // before O_CREAT or O_TRUNC change anything
+        fs::FileObject* file;
+        int error = fs::FileObject::open(path, flags, &file);
+        return error ? error : proc::add_handle(file);
     }
 
-    int64_t sys_close(int fd) {
-        OpenFile* f = file_from_fd(fd);
-        return f ? proc::close_file(f) : -BOS_EBADF;
-    }
+    int64_t sys_close(int fd) { return proc::close_handle(fd); }
 
     int64_t sys_remove(uint64_t user_path) {
         char path[proc::kMaxPath];
@@ -202,7 +75,7 @@ namespace {
             return length;
         fs::FileInfo info;
         int error = fs::find(path, &info);
-        if (!error && proc::file_is_open(info, false))
+        if (!error && fs::FileObject::is_open(info, false))
             error = -BOS_EBUSY;
         if (!error)
             error = fs::remove(path);
@@ -218,21 +91,35 @@ namespace {
         return error ? error : fs::flush();
     }
 
+    static_assert(sizeof(bos_file_info::name) == fs::kMaxName);
+    static_assert(sizeof(bos_file_info::size) == sizeof(fs::FileInfo::size));
+
+    int64_t sys_rename(uint64_t user_from, uint64_t user_to) {
+        char from[proc::kMaxPath], to[proc::kMaxPath];
+        int length = copy_string_from_user(user_from, from, sizeof(from));
+        if (length >= 0)
+            length = copy_string_from_user(user_to, to, sizeof(to));
+        if (length < 0)
+            return length;
+        // An open file remembers where its entry is, and that moves.
+        fs::FileInfo info;
+        int error = fs::find(from, &info);
+        if (!error && fs::FileObject::is_open(info, false))
+            error = -BOS_EBUSY;
+        if (!error && fs::find(to, &info) == 0 && fs::FileObject::is_open(info, false))
+            error = -BOS_EBUSY;
+        if (!error)
+            error = fs::rename(from, to);
+        return error ? error : fs::flush();
+    }
+
     void to_user_info(const fs::FileInfo& f, bos_file_info* out) {
         memset(out, 0, sizeof(*out));
         memcpy(out->name, f.name, sizeof(out->name));
         out->directory = f.directory;
         out->read_only = f.read_only;
         out->size = f.size;
-        if (f.modified_date) {
-            bos_date& d = out->modified;
-            d.year   = (uint16_t)(1980 + (f.modified_date >> 9));
-            d.month  = (uint8_t)(f.modified_date >> 5 & 15);
-            d.day    = (uint8_t)(f.modified_date & 31);
-            d.hour   = (uint8_t)(f.modified_time >> 11);
-            d.minute = (uint8_t)(f.modified_time >> 5 & 63);
-            d.second = (uint8_t)((f.modified_time & 31) * 2);
-        }
+        out->modified = f.modified;
     }
 
     int64_t sys_file_info(uint64_t user_path, uint64_t out) {
@@ -312,7 +199,7 @@ namespace {
     // ---- display and input -----------------------------------------------------
 
     int64_t sys_map_framebuffer(uint64_t out) {
-        if (!mm::vmm_user_accessible(out, sizeof(bos_framebuffer), true))
+        if (!mm::is_user_range(out, sizeof(bos_framebuffer)))
             return -BOS_EFAULT;
         int error = proc::map_framebuffer();
         if (error)
@@ -330,7 +217,7 @@ namespace {
     }
 
     int64_t sys_get_event(uint64_t out, int timeout_ms) {
-        if (!mm::vmm_user_accessible(out, sizeof(bos_event), true))
+        if (!mm::is_user_range(out, sizeof(bos_event)))
             return -BOS_EFAULT;
         int error = proc::claim_display();
         if (error)
@@ -365,12 +252,11 @@ namespace {
             size_t used = 0;
             error = 0;
             for (argc = 0; ; argc++) {
-                uint64_t slot = user_argv + argc * 8;
-                if (!mm::vmm_user_accessible(slot, 8, false)) {
+                uint64_t string;
+                if (!mm::copy_from_user(&string, user_argv + argc * 8, sizeof(string))) {
                     error = -BOS_EFAULT;
                     break;
                 }
-                uint64_t string = *(const uint64_t*)slot;
                 if (!string)
                     break;
                 if (argc == proc::kMaxArgs) {
@@ -393,9 +279,9 @@ namespace {
 
     int64_t sys_wait(int pid, uint64_t user_code, int timeout_ms) {
         // Check first: once wait() has returned, the exit code can't be asked for again.
-        if (user_code && !mm::vmm_user_accessible(user_code, sizeof(int), true))
-            return -BOS_EFAULT;
         int code = 0;
+        if (user_code && !copy_to_user(user_code, &code, sizeof(code)))
+            return -BOS_EFAULT;
         int result = proc::wait(pid, &code, deadline_after(timeout_ms));
         if (result > 0 && user_code && !copy_to_user(user_code, &code, sizeof(code)))
             return -BOS_EFAULT;
@@ -403,9 +289,9 @@ namespace {
     }
 
     int64_t sys_thread_join(int id, uint64_t user_result) {
-        if (user_result && !mm::vmm_user_accessible(user_result, sizeof(int), true))
-            return -BOS_EFAULT;
         int value = 0;
+        if (user_result && !copy_to_user(user_result, &value, sizeof(value)))
+            return -BOS_EFAULT;
         int error = proc::join_thread(id, &value);
         if (!error && user_result && !copy_to_user(user_result, &value, sizeof(value)))
             return -BOS_EFAULT;
@@ -424,8 +310,7 @@ namespace {
     // between processes that share memory.
     const void* futex_channel(uint64_t address) {
         uint64_t phys;
-        if (address % 4 != 0 || !mm::vmm_user_accessible(address, 4, false) ||
-            !mm::vmm_translate(address, &phys))
+        if (address % 4 != 0 || !mm::is_user_range(address, 4) || !mm::vmm_translate(address, &phys))
             return nullptr;
         return mm::phys_to_virt(phys);
     }
@@ -435,7 +320,10 @@ namespace {
         if (!channel)
             return -BOS_EFAULT;
         arch::InterruptsOff guard;
-        if (*(volatile const uint32_t*)address != expected)
+        uint32_t value;
+        if (!mm::copy_from_user(&value, address, sizeof(value)))
+            return -BOS_EFAULT;
+        if (value != expected)
             return -BOS_EAGAIN;
         if (sched::block(channel, deadline_after(timeout_ms)))
             return 0;
@@ -447,7 +335,9 @@ namespace {
         return channel ? sched::wake(channel, count) : -BOS_EFAULT;
     }
 
-    int64_t dispatch(uint64_t number, uint64_t a, uint64_t b, uint64_t c) {
+    // a-f: the six arguments (bos/syscall.h). Most calls use the first three.
+    int64_t dispatch(uint64_t number, uint64_t a, uint64_t b, uint64_t c,
+                     [[maybe_unused]] uint64_t d, [[maybe_unused]] uint64_t e, [[maybe_unused]] uint64_t f) {
         switch (number) {
         case BOS_SYS_EXIT:            proc::exit((int)a);
         case BOS_SYS_READ:            return sys_read((int)a, b, c);
@@ -475,6 +365,7 @@ namespace {
         case BOS_SYS_GET_DATE:        return sys_get_date(a);
         case BOS_SYS_FILE_INFO:       return sys_file_info(a, b);
         case BOS_SYS_READ_DIR:        return sys_read_dir(a, b, c);
+        case BOS_SYS_RENAME:          return sys_rename(a, b);
         default:                      return -BOS_ENOSYS;
         }
     }
@@ -482,7 +373,7 @@ namespace {
     void on_syscall(arch::InterruptFrame* f) {
         // The gate turned interrupts off, but devices shouldn't have to wait for us.
         __asm__ volatile ("sti");
-        f->rax = dispatch(f->rax, f->rdi, f->rsi, f->rdx);
+        f->rax = dispatch(f->rax, f->rdi, f->rsi, f->rdx, f->r10, f->r8, f->r9);
     }
 }
 

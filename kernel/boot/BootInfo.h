@@ -41,6 +41,9 @@ namespace kernel {
         void*       disk_image;
         uint64_t    disk_size;
 
+        // `cmdline:` from limine.conf, "" if there is none: words like keyb=si
+        char        cmdline[256];
+
         // physical memory
         uint64_t  hhdm_offset;      // virt = phys + hhdm_offset
         static constexpr size_t kMaxRegions = 128;

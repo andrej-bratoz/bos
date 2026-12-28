@@ -46,4 +46,38 @@ namespace kernel::pci {
         }
         return false;
     }
+
+    uint8_t find_capability(Address a, uint8_t id) {
+        constexpr uint32_t kStatusCapabilities = 1u << 20;      // in the status half of kCommand
+        if (!(read(a, kCommand) & kStatusCapabilities))
+            return 0;
+        uint8_t at = read(a, 0x34) & 0xFC;
+        for (int hops = 0; at && hops < 48; hops++) {           // a broken list may go round
+            uint32_t header = read(a, at);
+            if ((header & 0xFF) == id)
+                return at;
+            at = (header >> 8) & 0xFC;
+        }
+        return 0;
+    }
+
+    bool enable_msi(Address a, uint64_t address, uint32_t data) {
+        uint8_t at = find_capability(a, kCapabilityMsi);
+        if (!at)
+            return false;
+        uint32_t control = read(a, at) >> 16;
+        constexpr uint32_t kEnable = 1u << 0, kOneMessage = 7u << 4, k64Bit = 1u << 7;
+        if (!(control & k64Bit) && (address >> 32))
+            return false;
+        write(a, at + 4, (uint32_t)address);
+        if (control & k64Bit) {
+            write(a, at + 8, (uint32_t)(address >> 32));
+            write(a, at + 12, data);
+        } else {
+            write(a, at + 8, data);
+        }
+        control = (control & ~kOneMessage) | kEnable;       // one vector, on
+        write(a, at, (read(a, at) & 0xFFFF) | control << 16);
+        return true;
+    }
 }

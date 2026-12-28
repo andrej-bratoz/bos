@@ -1,63 +1,22 @@
 #pragma once
-#include <stddef.h>
-#include <stdint.h>
-#include "fs/kBlockDevice.h"
+#include "fs/kFileSystem.h"
 
-// FAT16 with 8.3 names (long names are skipped; files that have one
-// are reachable by their short alias). Names ignore case. Paths use '/' or '\'.
-// Functions that can fail return a negative BOS_E... code.
+// FAT16 with long (VFAT) names, in UTF-8, of up to 255 bytes. Every file also has
+// a short 8.3 alias ("LONGFI~1.TXT"), which finds it too. Names ignore the case of
+// A-Z but keep it as given. Files are at most 4 GiB - 1.
 //
-// Nothing here knows which files are open. A File goes stale if its file is
-// removed, created again or written through another File: callers must prevent that.
+// The kernel uses it through fs/kVfs.h like any other filesystem.
 namespace kernel::fs {
-    struct FileInfo {
-        char     name[13];          // "HELLO.ELF"
-        bool     directory;
-        uint32_t size;              // 0 for directories
+    // A FAT16 volume on `device`, or null if it isn't one. For fs::probe().
+    FileSystem* probe_fat16(BlockDevice& device);
+
+    // What only FAT has, for tests and disk tools.
+    struct Fat16Details {
+        char     short_name[13];    // "HELLOW~1.EXE"; "" for the root
         uint16_t first_cluster;     // 0 = the root directory, or an empty file
-        bool     read_only = false;
-        // Where its directory entry is on the disk. Sector 0 for the root, which has none.
-        uint32_t entry_sector = 0;
-        uint32_t entry_index  = 0;
-        // Last change, as FAT stores it: year since 1980 << 9 | month << 5 | day
-        // and hour << 11 | minute << 5 | seconds / 2. Date 0 = unknown.
-        uint16_t modified_date = 0;
-        uint16_t modified_time = 0;
+        uint32_t entry_sector;      // where its directory entry is; sector 0 for the root
+        uint32_t entry_index;
     };
-
-    // Use `device` as the one mounted volume. False if it isn't FAT16.
-    bool mount(BlockDevice& device);
-
-    int find(const char* path, FileInfo* out);
-
-    // Calls `visit` for every entry of a directory.
-    int list(const FileInfo& directory, void (*visit)(const FileInfo& entry));
-
-    // The index-th entry of a directory, counting from 0 in the order list() gives.
-    // 1 = found, 0 = there are fewer entries.
-    int entry_at(const FileInfo& directory, uint32_t index, FileInfo* out);
-
-    // An open file with a read position.
-    struct File {
-        FileInfo info;
-        uint32_t position;
-        // The one containing `position`; at the end of the file, its last one.
-        uint16_t cluster;
-    };
-    int     open(const char* path, File* out);
-    int64_t read(File* file, void* out, size_t size);   // bytes read, 0 at the end
-
-    int seek_end(File* file);
-
-    // Open a new, empty file. An existing one loses its contents.
-    int create(const char* path, File* out);
-    // Write at the read position, making the file longer as needed. Returns the bytes
-    // written: less than `size` if the disk filled up, -BOS_ENOSPC if none fit.
-    int64_t write(File* file, const void* data, size_t size);
-
-    int make_directory(const char* path);
-    int remove(const char* path);       // a file or an empty directory
-
-    // Changes may sit in the drive's own cache until this is called.
-    int flush();
+    // -BOS_EINVAL if `file` isn't on a FAT16 volume.
+    int fat16_details(const FileInfo& file, Fat16Details* out);
 }

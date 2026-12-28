@@ -1,6 +1,8 @@
 #include "arch/x86_64/kIdt.h"
 #include "arch/x86_64/kGdt.h"
+#include "arch/x86_64/kUserCopy.h"
 #include "core/kPanic.h"
+#include "mm/kVmm.h"
 #include "proc/kProcess.h"
 
 extern "C" const uint64_t isr_stub_table[256];
@@ -69,6 +71,8 @@ namespace {
         p.print("RSI=%016lx RDI=%016lx RBP=%016lx\n", f->rsi, f->rdi, f->rbp);
         p.print("R8 =%016lx R9 =%016lx R10=%016lx R11=%016lx\n", f->r8, f->r9, f->r10, f->r11);
         p.print("R12=%016lx R13=%016lx R14=%016lx R15=%016lx\n", f->r12, f->r13, f->r14, f->r15);
+        if ((f->vector == 8 || f->vector == 14) && kernel::mm::vmm_is_stack_guard(cr2))
+            p.print("Kernel stack overflow: CR2 is in the guard below a kernel stack\n");
         if (f->vector == 14) {
             p.print("Page fault: %s, %s, %s mode%s\n",
                     (f->error_code & 1) ? "protection violation" : "page not present",
@@ -81,6 +85,10 @@ namespace {
 }
 
 extern "C" void isr_dispatch(kernel::arch::InterruptFrame* frame) {
+    // The kernel touched a program's memory that isn't there: the copy fails
+    // with -BOS_EFAULT instead. (Demand paging would map the page here first.)
+    if (frame->vector == 14 && !from_user(frame) && kernel::arch::fix_user_copy_fault(frame))
+        return;
     if (auto h = g_handlers[frame->vector]) {
         h(frame);
     } else if (caused_by_user(frame)) {

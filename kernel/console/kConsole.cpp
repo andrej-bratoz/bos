@@ -1,6 +1,7 @@
 #include "console/kConsole.h"
 #include <stdarg.h>
 #include "core/kPanic.h"
+#include "base/utf8.h"
 #include "gfx/Graphics.h"
 #include "lib/kStdIO.h"
 #include "mm/kHeap.h"
@@ -10,7 +11,7 @@ namespace {
     using gfx::Color;
 
     struct Cell {
-        char  ch = ' ';
+        uint32_t ch = ' ';      // Unicode
         Color fg, bg;
         bool operator==(const Cell&) const = default;
     };
@@ -23,6 +24,7 @@ namespace {
     int   g_cols, g_rows;
     int   g_col, g_row;         // cursor, always inside the grid
     bool  g_visible = true;
+    utf8_decoder g_decoder;     // text is UTF-8, and a character may come in several putc()s
     Color g_fg = gfx::colors::Face, g_bg = gfx::colors::Black;
 
     Cell& cell(int col, int row) { return g_cells[row * g_cols + col]; }
@@ -33,7 +35,7 @@ namespace {
             return;
         const gfx::Font& f = g_screen->font();
         const Cell& c = cell(col, row);
-        g_screen->draw_char(col * f.width, row * f.height, (unsigned char)c.ch, c.fg, c.bg);
+        g_screen->draw_char(col * f.width, row * f.height, c.ch, c.fg, c.bg);
     }
 
     void draw_cursor() {
@@ -67,11 +69,33 @@ namespace {
             scroll();
     }
 
-    void put_visible(char c) {
+    void put_visible(uint32_t c) {
         cell(g_col, g_row) = { c, g_fg, g_bg };
         draw_cell(g_col, g_row);
         if (++g_col == g_cols)
             new_line();
+    }
+
+    void put_code(uint32_t c) {
+        switch (c) {
+        case '\n': new_line(); break;
+        case '\r': g_col = 0; break;
+        case '\b':
+            if (g_col > 0) {
+                g_col--;
+            } else if (g_row > 0) {     // back over a wrapped line
+                g_row--;
+                g_col = g_cols - 1;
+            }
+            break;
+        case '\t':
+            do put_visible(' '); while (g_col % kTabWidth != 0);
+            break;
+        default:
+            if (c >= 0x20 && c != 0x7F)
+                put_visible(c);
+            break;
+        }
     }
 }
 
@@ -91,24 +115,14 @@ namespace kernel::console {
     int columns() { return g_cols; }
     int rows()    { return g_rows; }
 
-    void putc(char c) {
+    void putc(char byte) {
+        uint32_t codes[2];
+        int count = utf8_feed(&g_decoder, (unsigned char)byte, codes);
+        if (count == 0)
+            return;                     // the middle of a character
         draw_cell(g_col, g_row);        // erase the cursor
-        switch (c) {
-        case '\n': new_line(); break;
-        case '\r': g_col = 0; break;
-        case '\b':
-            if (g_col > 0) {
-                g_col--;
-            } else if (g_row > 0) {     // back over a wrapped line
-                g_row--;
-                g_col = g_cols - 1;
-            }
-            break;
-        case '\t':
-            do put_visible(' '); while (g_col % kTabWidth != 0);
-            break;
-        default: put_visible(c); break;
-        }
+        for (int i = 0; i < count; i++)
+            put_code(codes[i]);
         draw_cursor();
     }
 

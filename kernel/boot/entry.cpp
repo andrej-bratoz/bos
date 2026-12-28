@@ -37,6 +37,13 @@ volatile limine_executable_address_request kernel_address_request = {
 };
 
 __attribute__((used, section(".limine_requests")))
+volatile limine_executable_cmdline_request cmdline_request = {
+    .id = LIMINE_EXECUTABLE_CMDLINE_REQUEST_ID,
+    .revision = 0,
+    .response = NULL
+};
+
+__attribute__((used, section(".limine_requests")))
 volatile limine_module_request module_request = {
     .id = LIMINE_MODULE_REQUEST_ID,
     .revision = 0,
@@ -111,6 +118,15 @@ extern "C" [[noreturn]] void kernel_main_bootstrap() {
         limine_file* disk = module_request.response->modules[0];
         g_boot.disk_image = disk->address;
         g_boot.disk_size  = disk->size;
+    }
+
+    // Optional: `cmdline:` in limine.conf. Copied, since Limine's memory is reused later.
+    if (cmdline_request.response != NULL && cmdline_request.response->cmdline != NULL) {
+        const char* from = cmdline_request.response->cmdline;
+        size_t i = 0;
+        for (; from[i] && i + 1 < sizeof(g_boot.cmdline); i++)
+            g_boot.cmdline[i] = from[i];
+        g_boot.cmdline[i] = '\0';
     }
 
     limine_memmap_response* mm = memmap_request.response;

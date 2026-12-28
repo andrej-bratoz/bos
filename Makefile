@@ -15,11 +15,11 @@ ISO        := $(BUILD_DIR)/binkOS.iso
 DISK       := $(BUILD_DIR)/disk.img
 DISK_MB    := 16
 
-# user/apps/hello/ -> _build/user/HELLO.ELF, unless its app.mk gives another name;
-# user/libs/gui/ -> _build/user/GUI.LIB, unless its lib.mk does
+# user/apps/hello/ -> _build/user/hello.exe, unless its app.mk gives another name;
+# user/libs/gui/ -> _build/user/gui.lib, unless its lib.mk does
 include user/apps.mk
-APPS       := $(APP_NAMES:%=$(BUILD_DIR)/user/%.ELF)
-LIBS       := $(LIB_NAMES:%=$(BUILD_DIR)/user/%.LIB)
+APPS       := $(APP_NAMES:%=$(BUILD_DIR)/user/%.exe)
+LIBS       := $(LIB_NAMES:%=$(BUILD_DIR)/user/%.lib)
 
 # The virtual machine's hard disk. Not in $(BUILD_DIR): `make clean` must not delete it.
 HDD        := $(ROOT_DIR)/hdd.img
@@ -29,7 +29,7 @@ LIMINE_FILES := $(LIMINE_DIR)/limine-bios.sys \
                 $(LIMINE_DIR)/limine-uefi-cd.bin
 
 # ---- Targets ---------------------------------------------------------------
-.PHONY: all kernel user iso hdd new-hdd run run-cd clean FORCE
+.PHONY: all kernel user iso hdd new-hdd run run-cd test clean FORCE
 
 all: iso
 
@@ -83,6 +83,11 @@ run:
 
 run-cd:
 	./run_qemu.sh --cd
+
+# Unit tests, run on this machine: `make test`, `make test T=fat`, `make test T=fat F=rename`.
+# See docs/TESTING.md.
+test:
+	$(MAKE) -C test
 
 clean:
 	$(MAKE) -C kernel clean

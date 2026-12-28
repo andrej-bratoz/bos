@@ -25,11 +25,13 @@ char* strerror(int error) {
     case EFAULT:  return "bad address";
     case EBUSY:   return "in use";
     case EEXIST:  return "already exists";
+    case EXDEV:   return "on another volume";
     case ENOTDIR: return "not a directory";
     case EISDIR:  return "is a directory";
     case EINVAL:  return "invalid argument";
     case EMFILE:  return "too many open files";
     case ENOSPC:  return "disk full";
+    case EROFS:   return "read-only volume";
     case ENOTEMPTY: return "directory is not empty";
     case ENOSYS:  return "no such system call";
     case ETIMEDOUT: return "timed out";

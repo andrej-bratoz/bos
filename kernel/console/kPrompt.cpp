@@ -4,11 +4,13 @@
 #include "console/kConsole.h"
 #include "console/kLineInput.h"
 #include "drivers/input/kInput.h"
+#include "drivers/input/kKeyboard.h"
 #include "drivers/timer/kRtc.h"
 #include "drivers/timer/kTimer.h"
-#include "fs/kFat.h"
+#include "fs/kVfs.h"
 #include "gfx/kDemo.h"
 #include "base/cstring.h"
+#include "base/utf8.h"
 #include "mm/kHeap.h"
 #include "mm/kMemory.h"
 #include "mm/kPmm.h"
@@ -33,11 +35,20 @@ namespace {
                 return count;
             if (count == proc::kMaxArgs)
                 return -1;
-            words[count++] = line;
-            while (*line && *line != ' ')
+            // "My file.txt" is one word, without the quotes.
+            char* out = line;
+            words[count++] = out;
+            bool quoted = false;
+            while (*line && (quoted || *line != ' ')) {
+                if (*line == '"')
+                    quoted = !quoted;
+                else
+                    *out++ = *line;
                 line++;
+            }
             if (*line)
-                *line++ = '\0';
+                line++;
+            *out = '\0';
         }
     }
 
@@ -62,8 +73,10 @@ namespace {
         case BOS_EBUSY:   return "in use";
         case BOS_EEXIST:  return "already exists";
         case BOS_ENOTDIR: return "not a folder";
-        case BOS_EINVAL:  return "not a valid name (8 letters, dot, 3 letters)";
+        case BOS_EINVAL:  return "not a valid name";
         case BOS_ENOSPC:  return "disk full";
+        case BOS_EXDEV:   return "on another volume";
+        case BOS_EROFS:   return "read-only volume";
         case BOS_ENOTEMPTY: return "directory is not empty";
         default:          return "error";
         }
@@ -102,18 +115,36 @@ namespace {
 
     void cmd_clear(const char*, const char*) { console::clear(); }
 
+    // Without a name: the layouts there are, the one in use marked.
+    void cmd_keyb(const char* name, const char*) {
+        if (*name && input::set_layout(name)) {
+            print("Keyboard layout: %s\n", input::layout().description);
+            return;
+        }
+        if (*name)
+            print("There is no layout '%s'. These are:\n", name);
+        for (int i = 0; i < input::kLayoutCount; i++) {
+            const input::Layout& l = *input::kLayouts[i];
+            print("%c %s", &l == &input::layout() ? '*' : ' ', l.name);
+            for (size_t k = strlen(l.name); k < 6; k++)
+                console::putc(' ');
+            print("%s\n", l.description);
+        }
+    }
+
     void print_entry(const fs::FileInfo& f) {
         // pad the name by hand: our printf can't left-align
         print("%s", f.name);
-        for (size_t i = strlen(f.name); i < 14; i++)
+        size_t length = utf8_count(f.name, strlen(f.name));     // columns, not bytes
+        for (size_t i = length; i < 14 || i == length; i++)    // at least one space
             console::putc(' ');
         if (f.directory)
             print("     <DIR>");
         else
-            print("%10u", f.size);
-        if (f.modified_date)
-            print("  %04d-%02d-%02d %02d:%02d", 1980 + (f.modified_date >> 9), f.modified_date >> 5 & 15,
-                  f.modified_date & 31, f.modified_time >> 11, f.modified_time >> 5 & 63);
+            print("%10lu", f.size);
+        const bos_date& d = f.modified;
+        if (d.year)
+            print("  %04d-%02d-%02d %02d:%02d", d.year, d.month, d.day, d.hour, d.minute);
         print("\n");
     }
 
@@ -160,8 +191,7 @@ namespace {
             return;
         }
         fs::FileInfo old;
-        if (fs::find(to, &old) == 0 && old.entry_sector == in.info.entry_sector &&
-            old.entry_index == in.info.entry_index) {
+        if (fs::find(to, &old) == 0 && fs::same_file(old, in.info)) {
             print("%s: can't copy a file to itself\n", from);
             return;
         }
@@ -192,6 +222,15 @@ namespace {
         print_error(path, error ? error : fs::flush());
     }
 
+    void cmd_ren(const char* from, const char* to) {
+        if (!*from || !*to) {
+            print("ren <from> <to>\n");
+            return;
+        }
+        int error = fs::rename(from, to);
+        print_error(from, error ? error : fs::flush());
+    }
+
     void cmd_mkdir(const char* path, const char*) {
         int error = fs::make_directory(path);
         print_error(path, error ? error : fs::flush());
@@ -209,30 +248,33 @@ namespace {
         { "type",  "print a text file: type <file>",     cmd_type },
         { "copy",  "copy a file: copy <from> <to>",      cmd_copy },
         { "del",   "delete a file or an empty folder",   cmd_del },
+        { "ren",   "rename or move: ren <from> <to>",    cmd_ren },
         { "mkdir", "make a folder: mkdir <name>",        cmd_mkdir },
         { "mem",   "show memory use",                    cmd_mem },
         { "date",  "show the date and time",             cmd_date },
         { "ticks", "show timer ticks and uptime",        cmd_ticks },
         { "clear", "clear the screen",                   cmd_clear },
+        { "keyb",  "keyboard layout: keyb [name]",       cmd_keyb },
         { "demo",  "graphics test, any key to go back",  cmd_demo },
     };
 
     void cmd_help(const char*, const char*) {
         for (const Command& c : kCommands)
             print("%s\t%s\n", c.name, c.help);
-        print("Anything else runs a program from the disk: 'hello a b' starts HELLO.ELF.\n");
+        print("Anything else runs a program from the disk: 'hello a b' starts hello.exe.\n");
     }
 
     void run_program(int argc, const char* const* argv) {
-        // "hello" -> "hello.ELF", unless there is an extension already
+        // "hello" -> "hello.exe" and "nu.sql" -> "nu.sql.exe", unless it ends in .exe
+        // already (in any case: FAT doesn't care either).
         char path[kMaxLine + 4];
         size_t length = strlen(argv[0]);
         memcpy(path, argv[0], length + 1);
-        bool has_dot = false;
-        for (size_t i = 0; i < length; i++)
-            has_dot |= path[i] == '.';
-        if (!has_dot)
-            memcpy(path + length, ".ELF", 5);
+        bool has_exe = length >= 4 && path[length - 4] == '.';
+        for (size_t i = 0; has_exe && i < 3; i++)
+            has_exe = (path[length - 3 + i] | 0x20) == "exe"[i];
+        if (!has_exe)
+            memcpy(path + length, ".exe", 5);
 
         int result;
         if (!proc::run(path, argc, argv, &result)) {

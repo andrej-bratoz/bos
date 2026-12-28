@@ -40,5 +40,8 @@ To keep the old disk, copy it first: `cp hdd.img backup.img`. Copy it back to re
 
 - [docs/PROGRAMS.md](docs/PROGRAMS.md): how to write programs, with examples
 - [docs/API.md](docs/API.md): every function a program can call
-- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): how the system is organised, and what's next
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): how the system is organised, and what has been built
+- [docs/ROADMAP.md](docs/ROADMAP.md): ideas for what to build next, by difficulty, with instructions
 - [docs/LEARNING.md](docs/LEARNING.md): how the code works, and what to read about it
+- [docs/TESTING.md](docs/TESTING.md): unit tests, run on Linux with `make test`
+- [docs/FILESYSTEMS.md](docs/FILESYSTEMS.md): how files reach a filesystem driver, and how to add one

@@ -20,5 +20,5 @@ int main(void) {
     fs.append_line("============ BinkOS Setup Start ============");
     fs.append_line("creating directory tree");
 
-    platform::File::copy("CAT.ELF", "/sys/cat.elf");
+    platform::File::copy("cat.exe", "/sys/cat.exe");
 }

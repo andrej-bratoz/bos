@@ -18,13 +18,6 @@ namespace {
 
     // ---- decoding scancode set 1 --------------------------------------------
 
-    // Indexed by scancode, 0x00-0x39. 0 = not a printable key.
-    constexpr char kPlain[]   = "\0\0" "1234567890-=" "\0\0" "qwertyuiop[]" "\0\0"
-                                "asdfghjkl;'`" "\0" "\\zxcvbnm,./" "\0*\0 ";
-    constexpr char kShifted[] = "\0\0" "!@#$%^&*()_+" "\0\0" "QWERTYUIOP{}" "\0\0"
-                                "ASDFGHJKL:\"~" "\0" "|ZXCVBNM<>?" "\0*\0 ";
-    static_assert(sizeof(kPlain) == 0x3A + 1 && sizeof(kShifted) == sizeof(kPlain));
-
     // Numeric keypad, 0x47-0x53: digits with NumLock, navigation without.
     constexpr char kKeypadChars[] = "789-456+1230.";
     constexpr uint16_t kKeypadNav[]   = {
@@ -32,15 +25,48 @@ namespace {
         BOS_KEY_NONE, BOS_KEY_END, BOS_KEY_DOWN, BOS_KEY_PAGE_DOWN, BOS_KEY_INSERT, BOS_KEY_DELETE,
     };
 
-    bool g_shift_left, g_shift_right, g_ctrl_left, g_ctrl_right, g_alt_left, g_alt_right;
+    bool g_shift_left, g_shift_right, g_ctrl_left, g_ctrl_right, g_alt_left, g_alt_right, g_altgr;
     bool g_caps, g_num = true;
     bool g_extended;        // the previous byte was the 0xE0 prefix
     int  g_skip;            // bytes left to ignore (Pause sends E1 + 2 bytes, twice)
+
+    Keymap g_keymap;
+    bos_event g_pending;    // the second character of the last key
+    bool g_has_pending;
+
+    Keymap& keymap() {
+        if (!g_keymap.layout())
+            g_keymap.load(*kLayouts[0]);
+        return g_keymap;
+    }
+
+    bool is_modifier(uint16_t key) {
+        return key == BOS_KEY_SHIFT || key == BOS_KEY_CTRL || key == BOS_KEY_ALT ||
+               key == BOS_KEY_ALT_GR || key == BOS_KEY_CAPS_LOCK || key == BOS_KEY_NUM_LOCK;
+    }
 }
 
 namespace kernel::input {
     bool keyboard_setup() { return ps2_command(Ps2Port::Keyboard, kEnableScanning); }
     void keyboard_start() { arch::irq_enable(kKeyboardIrq, on_key_irq); }
+
+    bool set_layout(const char* name) {
+        const Layout* l = find_layout(name);
+        if (!l || !g_keymap.load(*l))
+            return false;
+        g_altgr = false;
+        return true;
+    }
+
+    const Layout& layout() { return *keymap().layout(); }
+
+    bool keyboard_pending(bos_event* out) {
+        if (!g_has_pending)
+            return false;
+        *out = g_pending;
+        g_has_pending = false;
+        return true;
+    }
 
     bool keyboard_decode(uint8_t byte, bos_event* out) {
         if (g_skip) { g_skip--; return false; }
@@ -56,15 +82,25 @@ namespace kernel::input {
         if (extended && (code == 0x2A || code == 0x36))
             return false;
 
+        Keymap& map = keymap();
         uint16_t key = BOS_KEY_NONE;
-        char ch = 0;
+        uint32_t chars[2] = {};
+        int count = 0;
         switch (code) {
         case 0x01: key = BOS_KEY_ESCAPE; break;
         case 0x0E: key = BOS_KEY_BACKSPACE; break;
         case 0x0F: key = BOS_KEY_TAB; break;
         case 0x1C: key = BOS_KEY_ENTER; break;     // extended: keypad Enter
         case 0x1D: key = BOS_KEY_CTRL;  (extended ? g_ctrl_right : g_ctrl_left) = pressed; break;
-        case 0x38: key = BOS_KEY_ALT;   (extended ? g_alt_right : g_alt_left) = pressed; break;
+        case 0x38:
+            if (extended && map.has_altgr()) {      // right Alt is AltGr in this layout
+                key = BOS_KEY_ALT_GR;
+                g_altgr = pressed;
+            } else {
+                key = BOS_KEY_ALT;
+                (extended ? g_alt_right : g_alt_left) = pressed;
+            }
+            break;
         case 0x2A: key = BOS_KEY_SHIFT; g_shift_left = pressed; break;
         case 0x36: key = BOS_KEY_SHIFT; g_shift_right = pressed; break;
         case 0x3A: key = BOS_KEY_CAPS_LOCK; if (pressed) g_caps = !g_caps; break;
@@ -77,29 +113,43 @@ namespace kernel::input {
             } else if (code >= 0x47 && code <= 0x53) {
                 char pad = kKeypadChars[code - 0x47];
                 if (!extended && (g_num || pad == '-' || pad == '+'))
-                    ch = pad;
+                    chars[count++] = pad;
                 else
                     key = kKeypadNav[code - 0x47];
-            } else if (code == 0x56 && !extended) {
-                // the extra key next to left Shift on ISO keyboards
-                ch = (g_shift_left || g_shift_right) ? '|' : '\\';
-            } else if (code < 0x3A && (!extended || code == 0x35)) {    // E0 35: keypad '/'
-                bool shift = !extended && (g_shift_left || g_shift_right);
-                char plain = kPlain[code];
-                if (g_caps && plain >= 'a' && plain <= 'z')
-                    shift = !shift;
-                ch = shift ? kShifted[code] : plain;
+            } else if (code == 0x37 && !extended) {
+                chars[count++] = '*';               // keypad; E0 37 is Print Screen
+            } else if (code == 0x35 && extended) {
+                chars[count++] = '/';               // keypad
+            } else if (!extended) {
+                // A key of the typing area: the layout says what it is. With Ctrl
+                // or Alt it's a shortcut, so no dead keys then; nor when released.
+                bool shift = g_shift_left || g_shift_right;
+                bool shortcut = g_ctrl_left || g_ctrl_right || g_alt_left || g_alt_right;
+                if (pressed && !shortcut)
+                    count = map.type(code, shift, g_altgr, g_caps, chars);
+                else if (uint32_t c = map.lookup(code, shift, g_altgr && !shortcut, g_caps))
+                    chars[count++] = c;
             }
-            if (ch)
+            if (count)
                 key = BOS_KEY_CHAR;
         }
+        if (pressed && key != BOS_KEY_CHAR && key != BOS_KEY_NONE && !is_modifier(key))
+            map.cancel();                           // Enter, an arrow...: a dead key is over
 
         out->type = pressed ? BOS_EVENT_KEY_DOWN : BOS_EVENT_KEY_UP;
         out->key = key;
-        out->ch = ch;
+        out->codepoint = chars[0];
+        out->ch = chars[0] < 0x80 ? (char)chars[0] : 0;
         out->modifiers = ((g_shift_left || g_shift_right) ? BOS_MOD_SHIFT : 0)
                        | ((g_ctrl_left || g_ctrl_right) ? BOS_MOD_CTRL : 0)
-                       | ((g_alt_left || g_alt_right) ? BOS_MOD_ALT : 0);
+                       | ((g_alt_left || g_alt_right) ? BOS_MOD_ALT : 0)
+                       | (g_altgr ? BOS_MOD_ALT_GR : 0);
+        if (count == 2) {
+            g_pending = *out;
+            g_pending.codepoint = chars[1];
+            g_pending.ch = chars[1] < 0x80 ? (char)chars[1] : 0;
+            g_has_pending = true;
+        }
         return true;
     }
 }

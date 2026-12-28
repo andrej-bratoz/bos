@@ -36,6 +36,7 @@ FILE*  fopen(const char* path, const char* mode);
 int    fclose(FILE* f);         /* check the result after writing: the disk may be full */
 int    fflush(FILE* f);         /* NULL = all files */
 int    remove(const char* path);                    /* a file or an empty directory */
+int    rename(const char* from, const char* to);    /* also into another folder; a file replaces a file */
 int    getchar(void);
 int    fgetc(FILE* f);
 char*  fgets(char* out, int size, FILE* f);         /* keeps the '\n' */

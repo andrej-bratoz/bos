@@ -2,7 +2,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "arch/x86_64/kIdt.h"
-#include "fs/kFat.h"
+#include "core/kObject.h"
 #include "proc/kSched.h"
 
 // Processes: programs running in ring 3, each with its own lower half of memory.
@@ -20,7 +20,7 @@ namespace kernel::proc {
     constexpr int kMaxArgs      = 16;
     constexpr int kMaxArgBytes  = 4096;         // all arguments together
     constexpr int kMaxPath      = 256;
-    constexpr int kMaxFiles     = 16;
+    constexpr int kMaxHandles   = 32;           // per process; 0-2 are stdin, stdout, stderr
     constexpr int kMaxThreads   = 64;           // per process
     constexpr int kMaxProcesses = 64;
 
@@ -32,7 +32,7 @@ namespace kernel::proc {
         Process* parent;            // who may wait for it; the kernel if that one is gone
         int      pid;
         int      group;             // pid of the program started at the prompt
-        char     name[32];
+        char     name[72];      // the file name, e.g. "hello.exe"
         uint64_t space;             // page tables
         int      live_threads;
         uint64_t stack_slots;       // bit n = user stack n is in use
@@ -42,16 +42,7 @@ namespace kernel::proc {
 
         uint64_t heap_end;          // what sbrk reports, any alignment
         uint64_t heap_mapped;       // end of the mapped heap pages
-        struct OpenFile {
-            bool     open;
-            int      flags;         // BOS_O_...
-            fs::File file;
-        };
-        OpenFile files[kMaxFiles];
-
-        static constexpr size_t kMaxLine = 256;
-        char     line[kMaxLine];    // last line typed, handed out by read(0)
-        size_t   line_length, line_position;
+        Object*  handles[kMaxHandles];  // what its file descriptors stand for; null = free
 
         bool     framebuffer_mapped;
     };
@@ -81,11 +72,13 @@ namespace kernel::proc {
     int  join_thread(int id, int* result);
     [[noreturn]] void exit_thread(int result);
 
-    // ---- files ----
-    // Does any process have this file open (for writing)?
-    bool file_is_open(const fs::FileInfo& file, bool for_writing);
-    // After writing, waits until everything is on the disk. 0 or -BOS_E...
-    int  close_file(Process::OpenFile* file);
+    // ---- handles of the current process (core/kObject.h) ----
+    bool    has_free_handle();
+    // Gives `object` the lowest free handle, taking over the caller's reference to it.
+    // The handle, or -BOS_EMFILE (and the reference is released).
+    int     add_handle(Object* object);
+    Object* handle(int fd);                     // null if it isn't open
+    int     close_handle(int fd);               // what Object::release() returned, or -BOS_EBADF
 
     // ---- the display ----
     // Screen and input events belong to one process at a time, the first that

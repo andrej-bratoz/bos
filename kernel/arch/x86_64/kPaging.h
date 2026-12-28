@@ -13,6 +13,7 @@ namespace kernel::arch {
     constexpr uint64_t kPteDirty        = 1ull << 6;    // set by the CPU on write (last level only)
     constexpr uint64_t kPteHuge         = 1ull << 7;    // in a PD: 2 MiB page, in a PDPT: 1 GiB page
     constexpr uint64_t kPteGlobal       = 1ull << 8;    // keep in TLB across CR3 switches (needs CR4.PGE)
+    constexpr uint64_t kPteBorrowed     = 1ull << 9;    // ours (the CPU ignores bit 9): see mm::kMapBorrowed
     constexpr uint64_t kPteNoExecute    = 1ull << 63;   // no instruction fetch (needs EFER.NXE)
 
     // Bits 12..51 hold the physical address of the next table or of the page.

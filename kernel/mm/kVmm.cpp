@@ -24,6 +24,14 @@ namespace {
     bool     g_active = false;      // our tables are loaded in CR3
     size_t   g_table_pages = 0;     // page table pages allocated (statistics)
 
+    // Kernel stacks: slot n is [kStackRegion + n * kStackSlot, + kStackSlot), its stack
+    // at the top and nothing mapped below. All of this is one PML4 entry, made by
+    // vmm_init, so every address space shares whatever is mapped here later.
+    constexpr uint64_t kStackRegion = 0xFFFFFE0000000000ull;   // PML4 entry 508
+    constexpr uint64_t kStackSlot   = 16 * kPageSize4K;
+    constexpr size_t   kStackSlots  = 4096;
+    uint64_t g_stack_slots_used[kStackSlots / 64];               // 1 bit per slot
+
     // Page tables are reached through the HHDM like any other physical memory.
     uint64_t* table_at(uint64_t phys) { return (uint64_t*)phys_to_virt(phys); }
 
@@ -40,6 +48,7 @@ namespace {
         if (flags & kMapWrite)    pte |= kPteWritable;
         if (flags & kMapUser)     pte |= kPteUser;
         if (flags & kMapUncached) pte |= kPteCacheDisable | kPteWriteThrough;
+        if (flags & kMapBorrowed) pte |= kPteBorrowed;
         if (!(flags & kMapExec))  pte |= g_nx;
         return pte;
     }
@@ -71,17 +80,18 @@ namespace {
         return &table[table_index(virt, level)];
     }
 
-    // Free a table in the lower half and everything below it.
+    // Free a table in the lower half and everything below it, but no borrowed frames.
     void free_table(uint64_t table_phys, int level) {
         uint64_t* table = table_at(table_phys);
         for (int i = 0; i < 512; i++) {
-            if (!(table[i] & kPtePresent))
+            if (!(table[i] & kPtePresent) || (table[i] & kPteBorrowed))
                 continue;
             uint64_t phys = table[i] & kPteAddressMask;
             if (level == 1) {
                 pmm_free_page(phys);
             } else {
-                KERNEL_PANIC_ON(table[i] & kPteHuge, "vmm: huge page in user memory");
+                // Programs' own memory comes in 4 KiB frames; 2 MiB pages are borrowed.
+                KERNEL_PANIC_ON(table[i] & kPteHuge, "vmm: huge page of user memory isn't borrowed");
                 free_table(phys, level - 1);
             }
         }
@@ -173,22 +183,6 @@ namespace kernel::mm {
         }
     }
 
-    bool vmm_user_accessible(uint64_t virt, uint64_t size, bool write) {
-        constexpr uint64_t kLowerHalfEnd = 1ull << 47;
-        if (virt > kLowerHalfEnd || size > kLowerHalfEnd - virt)
-            return false;
-        uint64_t needed = kPtePresent | kPteUser | (write ? kPteWritable : 0);
-        uint64_t end = virt + size;
-        for (uint64_t page = align_down(virt, kPageSize4K); size && page < end; page += kPageSize4K) {
-            uint64_t* entry = walk(page, 2, false, false);
-            if (entry && !(*entry & kPteHuge))      // the framebuffer may use 2 MiB pages
-                entry = walk(page, 1, false, false);
-            if (!entry || (*entry & needed) != needed)
-                return false;
-        }
-        return true;
-    }
-
     uint64_t vmm_kernel_space()  { return g_kernel_root; }
     uint64_t vmm_current_space() { return g_root; }
 
@@ -215,6 +209,46 @@ namespace kernel::mm {
                 free_table(root[i] & kPteAddressMask, 3);
         pmm_free_page(space);
         g_table_pages--;
+    }
+
+    uint64_t vmm_alloc_kernel_stack(size_t pages) {
+        KERNEL_PANIC_ON(pages == 0 || pages > kMaxStackPages, "vmm: kernel stack of %lu pages", pages);
+        size_t slot = 0;
+        while (slot < kStackSlots && (g_stack_slots_used[slot / 64] & 1ull << slot % 64))
+            slot++;
+        if (slot == kStackSlots)
+            return 0;
+        uint64_t bottom = kStackRegion + (slot + 1) * kStackSlot - pages * kPageSize4K;
+        for (size_t i = 0; i < pages; i++) {
+            uint64_t frame = pmm_alloc_page();
+            if (!frame || !vmm_map(bottom + i * kPageSize4K, frame, kPageSize4K, kMapWrite)) {
+                if (frame)
+                    pmm_free_page(frame);
+                vmm_free_kernel_stack(bottom, i);
+                return 0;
+            }
+        }
+        g_stack_slots_used[slot / 64] |= 1ull << slot % 64;
+        return bottom;
+    }
+
+    void vmm_free_kernel_stack(uint64_t bottom, size_t pages) {
+        for (size_t i = 0; i < pages; i++) {
+            uint64_t phys;
+            if (vmm_translate(bottom + i * kPageSize4K, &phys))
+                pmm_free_page(phys);
+        }
+        vmm_unmap(bottom, pages * kPageSize4K);
+        if (pages) {
+            size_t slot = (bottom - kStackRegion) / kStackSlot;
+            g_stack_slots_used[slot / 64] &= ~(1ull << slot % 64);
+        }
+    }
+
+    bool vmm_is_stack_guard(uint64_t address) {
+        if (address < kStackRegion || address >= kStackRegion + kStackSlots * kStackSlot)
+            return false;
+        return (address - kStackRegion) % kStackSlot < kStackSlot - kMaxStackPages * kPageSize4K;
     }
 
     void* vmm_map_mmio(uint64_t phys, uint64_t size) {
@@ -315,7 +349,13 @@ namespace kernel::mm {
             }
         }
 
-        // 5. Switch. The kernel and HHDM sit at the same virtual addresses as in
+        // 5. The region for kernel stacks, before any other address space copies
+        //    the kernel half.
+        KERNEL_PANIC_ON(table_at(g_root)[table_index(kStackRegion, 4)] & kPtePresent,
+                        "vmm: the kernel stack region overlaps the HHDM");
+        walk(kStackRegion, 3, true, false);
+
+        // 6. Switch. The kernel and HHDM sit at the same virtual addresses as in
         //    Limine's tables, so execution simply continues on the next instruction.
         uint64_t old_root = read_cr3() & kPteAddressMask;
         write_cr3(g_root);

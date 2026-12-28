@@ -12,7 +12,7 @@ namespace {
     using namespace kernel;
     using namespace kernel::sched;
 
-    constexpr size_t   kStackPages  = 4;
+    constexpr size_t   kStackPages  = 8;   // 32 KiB, with an unmapped guard below (mm/kVmm.h)
     constexpr uint64_t kStackSize   = kStackPages * mm::kPageSize;
     constexpr uint64_t kStackCanary = 0x57ACC0DE57ACC0DEull;    // at the lowest address
 
@@ -25,11 +25,11 @@ namespace {
     bool g_prefer_urgent;           // ... and preferably a thread that was just woken
 
     Thread* new_thread(proc::Process* process) {
-        uint64_t stack = mm::pmm_alloc_pages(kStackPages);
+        uint64_t stack = mm::vmm_alloc_kernel_stack(kStackPages);
         if (!stack)
             return nullptr;
         Thread* t = new Thread{};
-        t->stack = (uint64_t)mm::phys_to_virt(stack);
+        t->stack = stack;
         *(uint64_t*)t->stack = kStackCanary;
         t->process = process;
         t->id = g_next_id++;
@@ -62,7 +62,7 @@ namespace {
     // can't free the stack it stands on, so its successor does.
     void after_switch() {
         if (g_previous->state == State::Exited && g_previous->stack) {
-            mm::pmm_free_pages(mm::virt_to_phys((void*)g_previous->stack), kStackPages);
+            mm::vmm_free_kernel_stack(g_previous->stack, kStackPages);
             g_previous->stack = 0;
         }
     }
@@ -79,6 +79,9 @@ namespace {
 
         KERNEL_PANIC_ON(previous->stack && *(uint64_t*)previous->stack != kStackCanary,
                         "kernel stack overflow in thread %d", previous->id);
+        // Coming back, the thread gets its own process's address space, not this one.
+        KERNEL_PANIC_ON(mm::vmm_current_space() != previous->process->space,
+                        "thread %d gives up the CPU inside another address space", previous->id);
 
         arch::fpu_save(&previous->fpu);
         arch::fpu_load(&next->fpu);
@@ -130,6 +133,17 @@ namespace kernel::sched {
     }
 
     Thread* current() { return g_current; }
+
+    void move_to_own_stack(void (*entry)()) {
+        uint64_t stack = mm::vmm_alloc_kernel_stack(kStackPages);
+        KERNEL_PANIC_ON(!stack, "no memory for the kernel's stack");
+        *(uint64_t*)stack = kStackCanary;
+        g_current->stack = stack;
+        // The call pushes the return address, as entry() expects of an aligned stack.
+        __asm__ volatile ("mov %0, %%rsp\n\txor %%ebp, %%ebp\n\tcall *%1\n\tud2"
+                          : : "r"(stack + kStackSize), "r"(entry) : "memory");
+        __builtin_unreachable();
+    }
 
     Thread* create_user_thread(proc::Process* process, uint64_t rip, uint64_t rsp, uint64_t a, uint64_t b) {
         Thread* t = new_thread(process);

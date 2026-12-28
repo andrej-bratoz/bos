@@ -23,4 +23,12 @@ namespace kernel::pci {
 
     // Finds the index-th function of a kind, e.g. (1, 6, 1) = SATA controller with AHCI.
     bool find(uint8_t device_class, uint8_t subclass, uint8_t interface, int index, Address* out);
+
+    // Where in configuration space the capability with this id starts; 0 if none.
+    constexpr uint8_t kCapabilityMsi = 0x05;
+    uint8_t find_capability(Address a, uint8_t id);
+
+    // Makes the device signal interrupts by writing `data` to `address`, as
+    // arch::msi_allocate() gives them. False if it can't.
+    bool enable_msi(Address a, uint64_t address, uint32_t data);
 }

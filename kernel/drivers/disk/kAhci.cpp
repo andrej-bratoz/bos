@@ -1,4 +1,6 @@
 #include "drivers/disk/kAhci.h"
+#include "arch/x86_64/kCpu.h"
+#include "arch/x86_64/kIrq.h"
 #include "drivers/pci/kPci.h"
 #include "drivers/timer/kTimer.h"
 #include "lib/kStdIO.h"
@@ -6,6 +8,8 @@
 #include "mm/kMemory.h"
 #include "mm/kPmm.h"
 #include "mm/kVmm.h"
+#include "proc/kMutex.h"
+#include "proc/kSched.h"
 
 // How a command gets to the disk: we describe it in RAM (command header -> command
 // table -> where the data goes), set a bit in the port's `command_issue` register, and
@@ -50,6 +54,7 @@ namespace {
     static_assert(sizeof(ControllerRegisters) == 0x1100);
 
     constexpr uint32_t kCap64Bit       = 1u << 31;
+    constexpr uint32_t kControlInterrupts = 1u << 1;
     constexpr uint32_t kCap2Handoff    = 1u << 0;
     constexpr uint32_t kControlAhci    = 1u << 31;
     constexpr uint32_t kHandoffBios    = 1u << 0;
@@ -60,6 +65,7 @@ namespace {
     constexpr uint32_t kCmdReceiving   = 1u << 14;
     constexpr uint32_t kCmdRunning     = 1u << 15;
     constexpr uint32_t kIntFatal       = 0x78000000;    // task file, bus and interface errors
+    constexpr uint32_t kIntDone        = 0x0000002F;    // the drive answered, or the data moved
     constexpr uint32_t kStatusBusy     = 0x80 | 0x08;   // busy, or wants to transfer data
     constexpr uint32_t kStatusError    = 0x01;
     constexpr uint32_t kSignatureDisk  = 0x00000101;    // not a CD drive or port multiplier
@@ -105,7 +111,6 @@ namespace {
     // memory, where pages that look consecutive are scattered over RAM.
     constexpr uint32_t kBufferPages   = 16;
     constexpr uint32_t kBufferBytes   = kBufferPages * mm::kPageSize;
-    constexpr uint32_t kBufferSectors = kBufferBytes / fs::kSectorSize;
 
     constexpr uint64_t kPortTimeoutMs    = 1000;
     constexpr uint64_t kCommandTimeoutMs = 10000;   // a sleeping disk first has to spin up
@@ -126,8 +131,10 @@ namespace {
 
     class Disk final : public fs::BlockDevice {
     public:
-        // False if there is no usable disk on this port.
-        bool init(volatile PortRegisters* port, bool dma64) {
+        // False if there is no usable disk on this port. With `interrupts`, the
+        // controller's MSI is set up: wait for those instead of polling.
+        bool init(volatile PortRegisters* port, bool dma64, bool interrupts) {
+            m_interrupts = interrupts;
             m_port = port;
             if ((port->sata_status & 0xF) != kLinkUp || port->signature != kSignatureDisk)
                 return false;
@@ -145,7 +152,7 @@ namespace {
                     port->command_list_high = high(memory);
                     port->received_fis = low(memory + offsetof(PortMemory, received));
                     port->received_fis_high = high(memory + offsetof(PortMemory, received));
-                    port->interrupt_enable = 0;         // we poll
+                    port->interrupt_enable = interrupts ? kIntDone | kIntFatal : 0;
                     usable = start() && identify();
                     if (!usable && !stop())
                         return false;       // it may still write there: don't reuse the memory
@@ -161,17 +168,27 @@ namespace {
         }
 
         const char* model() const { return m_model; }
+        volatile PortRegisters* port() const { return m_port; }
+
+        // From the interrupt handler: what the port reported, which it then forgets.
+        void on_interrupt(uint32_t status) {
+            m_events = m_events | status;
+            sched::wake(this);
+        }
+        uint32_t sector_size() const override { return m_sector_size; }
         uint64_t sector_count() const override { return m_sectors; }
 
         bool read(uint64_t sector, uint32_t count, void* out) override {
+            MutexGuard guard(m_lock);
             if (!in_range(sector, count))
                 return false;
+            uint32_t per_buffer = kBufferBytes / m_sector_size;
             for (uint8_t* p = (uint8_t*)out; count > 0;) {
-                uint32_t n = count < kBufferSectors ? count : kBufferSectors;
-                if (!run(kAtaRead, sector, n, n * fs::kSectorSize, false))
+                uint32_t n = count < per_buffer ? count : per_buffer;
+                if (!run(kAtaRead, sector, n, n * m_sector_size, false))
                     return false;
-                memcpy(p, m_buffer, n * fs::kSectorSize);
-                p += n * fs::kSectorSize;
+                memcpy(p, m_buffer, n * m_sector_size);
+                p += n * m_sector_size;
                 sector += n;
                 count -= n;
             }
@@ -179,21 +196,26 @@ namespace {
         }
 
         bool write(uint64_t sector, uint32_t count, const void* data) override {
+            MutexGuard guard(m_lock);
             if (!in_range(sector, count))
                 return false;
+            uint32_t per_buffer = kBufferBytes / m_sector_size;
             for (const uint8_t* p = (const uint8_t*)data; count > 0;) {
-                uint32_t n = count < kBufferSectors ? count : kBufferSectors;
-                memcpy(m_buffer, p, n * fs::kSectorSize);
-                if (!run(kAtaWrite, sector, n, n * fs::kSectorSize, true))
+                uint32_t n = count < per_buffer ? count : per_buffer;
+                memcpy(m_buffer, p, n * m_sector_size);
+                if (!run(kAtaWrite, sector, n, n * m_sector_size, true))
                     return false;
-                p += n * fs::kSectorSize;
+                p += n * m_sector_size;
                 sector += n;
                 count -= n;
             }
             return true;
         }
 
-        bool flush() override { return run(kAtaFlush, 0, 0, 0, false); }
+        bool flush() override {
+            MutexGuard guard(m_lock);
+            return run(kAtaFlush, 0, 0, 0, false);
+        }
 
     private:
         bool in_range(uint64_t sector, uint32_t count) const {
@@ -247,23 +269,45 @@ namespace {
             header.table_high = high(table_phys);
 
             m_port->interrupt_status = ~0u;
+            m_events = 0;
             __asm__ volatile ("" : : : "memory");       // all of the above must be in RAM first
             m_port->command_issue = 1;
-            bool finished = wait_until([&] {
-                return !(m_port->command_issue & 1) || (m_port->interrupt_status & kIntFatal);
-            }, kCommandTimeoutMs);
+            bool finished = wait_for_command();
             __asm__ volatile ("" : : : "memory");       // the buffer has changed behind our back
 
-            if (finished && !(m_port->interrupt_status & kIntFatal) &&
+            if (finished && !(events() & kIntFatal) &&
                 !(m_port->task_file & (kStatusBusy | kStatusError)) && header.bytes_done == bytes)
                 return true;
             debug::SerialPrinter p;
             p.print("AHCI: command %x at sector %lu failed, status %x, interrupts %x\n",
-                    command, sector, m_port->task_file, m_port->interrupt_status);
+                    command, sector, m_port->task_file, events());
             // Restarting the port forgets the command. If not even that works, give up on
             // the disk, so that a late transfer can't end up in someone else's data.
             m_failed = !stop() || !start();
             return false;
+        }
+
+        // What the port reported since the command was issued: the interrupt
+        // handler takes it out of the register, so look in both places.
+        uint32_t events() const { return m_events | m_port->interrupt_status; }
+
+        // Until the command is done or failed. Other threads run meanwhile, if the
+        // controller can interrupt; if not, the CPU polls.
+        bool wait_for_command() {
+            auto done = [&] { return !(m_port->command_issue & 1) || (events() & kIntFatal); };
+            if (!m_interrupts)
+                return wait_until(done, kCommandTimeoutMs);
+            uint64_t deadline = timer::uptime_ms() + kCommandTimeoutMs;
+            arch::InterruptsOff guard;              // no interrupt between the check and block()
+            while (!done()) {
+                if (timer::uptime_ms() >= deadline)
+                    return done();
+                // A process being killed can't block. The transfer goes on all the
+                // same, into our buffer, so wait for it anyway, letting others run.
+                if (!sched::block(this, deadline) && sched::killed())
+                    sched::yield();
+            }
+            return true;
         }
 
         bool identify() {
@@ -271,9 +315,16 @@ namespace {
                 return false;
             const uint16_t* id = (const uint16_t*)m_buffer;
             bool lba48 = id[83] & 1 << 10;
-            bool large_sectors = (id[106] & 0xC000) == 0x4000 && (id[106] & 1 << 12);
-            if (!lba48 || large_sectors)
+            if (!lba48)
                 return false;
+            // Word 106 says if words 117-118 give a sector size other than 512, in words.
+            m_sector_size = fs::kSectorSize;
+            if ((id[106] & 0xC000) == 0x4000 && (id[106] & 1 << 12)) {
+                uint32_t words = id[117] | (uint32_t)id[118] << 16;
+                m_sector_size = words * 2;
+                if (m_sector_size < 512 || m_sector_size > 4096 || (m_sector_size & (m_sector_size - 1)))
+                    return false;
+            }
             memcpy(&m_sectors, &id[100], sizeof(m_sectors));
             // Text has the two characters of each word swapped, and spaces at the end.
             int length = 0;
@@ -287,10 +338,14 @@ namespace {
         }
 
         volatile PortRegisters* m_port = nullptr;
+        Mutex       m_lock;                 // one command at a time
+        bool        m_interrupts = false;
+        volatile uint32_t m_events = 0;
         PortMemory* m_memory = nullptr;
         uint8_t*    m_buffer = nullptr;
         uint64_t    m_buffer_phys = 0;
         uint64_t    m_sectors = 0;
+        uint32_t    m_sector_size = fs::kSectorSize;
         bool        m_failed = false;
         char        m_model[41] = "";
     };
@@ -298,6 +353,25 @@ namespace {
     constexpr int kMaxDisks = 8;
     Disk* g_disks[kMaxDisks];
     int   g_disk_count;
+
+    constexpr int kMaxControllers = 4;
+    volatile ControllerRegisters* g_controllers[kMaxControllers];
+    int   g_controller_count;
+
+    // One MSI for all controllers: rare enough to look at every one.
+    void on_interrupt() {
+        for (int i = 0; i < g_disk_count; i++) {
+            if (!g_disks[i]->port())
+                continue;                       // still in init()
+            uint32_t status = g_disks[i]->port()->interrupt_status;
+            if (status) {
+                g_disks[i]->port()->interrupt_status = status;     // writing ones clears
+                g_disks[i]->on_interrupt(status);
+            }
+        }
+        for (int i = 0; i < g_controller_count; i++)
+            g_controllers[i]->interrupt_status = g_controllers[i]->interrupt_status;
+    }
 
     void init_controller(pci::Address address) {
         uint32_t command = pci::read(address, pci::kCommand) & 0xFFFF;      // the rest is status bits
@@ -314,18 +388,42 @@ namespace {
         }
         hba->control = hba->control | kControlAhci;
 
+        // Interrupts, if this controller can send messages (and there is a Local APIC).
+        static bool msi_ready;
+        static uint64_t msi_address;
+        static uint32_t msi_data;
+        if (!msi_ready)
+            msi_ready = arch::msi_allocate(on_interrupt, &msi_address, &msi_data);
+        bool interrupts = msi_ready && g_controller_count < kMaxControllers &&
+                          pci::enable_msi(address, msi_address, msi_data);
+        if (interrupts) {
+            g_controllers[g_controller_count++] = hba;
+            hba->interrupt_status = hba->interrupt_status;
+            hba->control = hba->control | kControlInterrupts;
+        }
+        debug::SerialPrinter p;
+        p.print("AHCI: controller %u:%u.%u, %s\n", address.bus, address.device, address.function,
+                interrupts ? "interrupts by MSI" : "no MSI, polling");
+
         for (int i = 0; i < 32 && g_disk_count < kMaxDisks; i++) {
             if (!(hba->ports_implemented & 1u << i))
                 continue;
+            // On the list before init(), which already waits for interrupts.
             Disk* disk = new Disk;
-            if (!disk->init(&hba->ports[i], hba->capabilities & kCap64Bit)) {
+            {
+                arch::InterruptsOff guard;      // the handler walks the list
+                g_disks[g_disk_count++] = disk;
+            }
+            if (!disk->init(&hba->ports[i], hba->capabilities & kCap64Bit, interrupts)) {
+                {
+                    arch::InterruptsOff guard;
+                    g_disk_count--;
+                }
                 delete disk;
                 continue;
             }
-            g_disks[g_disk_count++] = disk;
-            debug::SerialPrinter p;
             p.print("AHCI: port %d: %s, %lu MiB\n", i, disk->model(),
-                    disk->sector_count() / (1024 * 1024 / fs::kSectorSize));
+                    disk->sector_count() / (1024 * 1024 / disk->sector_size()));
         }
     }
 }

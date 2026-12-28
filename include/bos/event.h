@@ -34,11 +34,13 @@
 #define BOS_KEY_CAPS_LOCK 19
 #define BOS_KEY_NUM_LOCK  20
 #define BOS_KEY_F1        21        /* F2 = BOS_KEY_F1 + 1 ... F12 = BOS_KEY_F1 + 11 */
+#define BOS_KEY_ALT_GR    33        /* right Alt, in a layout that has AltGr */
 
 /* bos_event.modifiers */
 #define BOS_MOD_SHIFT 1
 #define BOS_MOD_CTRL  2
 #define BOS_MOD_ALT   4
+#define BOS_MOD_ALT_GR 8            /* AltGr is not Alt: it types characters */
 
 /* bos_event.button and .buttons */
 #define BOS_BUTTON_LEFT   1
@@ -49,7 +51,7 @@ struct bos_event {
     uint32_t type;
     /* key events */
     uint16_t key;
-    char     ch;            /* for BOS_KEY_CHAR, with Shift and Caps Lock applied; else 0 */
+    char     ch;            /* `codepoint` if it is ASCII, else 0 */
     uint8_t  modifiers;     /* BOS_MOD_... bits; key events only */
     /* valid in every event */
     int32_t  x, y;          /* mouse pointer, always on the screen */
@@ -58,4 +60,7 @@ struct bos_event {
     uint8_t  button;        /* the one that changed */
     int8_t   wheel;         /* steps; positive = away from the user */
     uint8_t  reserved;
+    /* key events */
+    uint32_t codepoint;     /* for BOS_KEY_CHAR: the Unicode character, as the keyboard
+                               layout makes it (Shift, AltGr, Caps Lock, dead keys); else 0 */
 };
