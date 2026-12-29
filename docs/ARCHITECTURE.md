@@ -72,7 +72,9 @@ bos/
 ├── user/                    ring 3, never includes anything from kernel/
 │   ├── crt/                 crt0 (_start -> main -> exit syscall)
 │   ├── libc/                minimal libc on top of syscalls
-│   ├── libcommon/           the user side of common/platform.h
+│   ├── libcxx/              the user side of common/platform.h
+│   ├── libex/<name>/        extra system libraries, each a <name>.lib: sys.lib (strings,
+│                            lists, regex, INI files), later e.g. crypto.lib
 │   ├── shell/     (future)  the COMMAND.COM equivalent (console, later also in a window)
 │   └── apps/<name>/         one folder per program
 ├── test/                    unit tests, run on the host with `make test` (see TESTING.md)
@@ -198,6 +200,6 @@ Each step should boot and show something before you move on.
 **Phase 4: graphics and input**
 
 11. ✅ `gfx`: surfaces, lines/rects/circles/ellipses/triangles, gradients, bevels,
-    blit, 8x16 Terminus font, off-screen `Bitmap` for double buffering.
+    blit, an 8x16 console font made from Terminus, off-screen `Bitmap` for double buffering.
     (Done early. It doesn't depend on phases 2-3.)
 12. ✅ PS/2 mouse driver, `get_event` system call. The cursor is drawn by the program (see `user/apps/windows`).

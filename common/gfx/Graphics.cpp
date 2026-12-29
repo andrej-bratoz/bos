@@ -12,7 +12,7 @@ namespace {
 
 namespace gfx {
     Graphics::Graphics(const Surface& target)
-        : m_target(target), m_clip(target.bounds()), m_font(&g_font_terminus16) {
+        : m_target(target), m_clip(target.bounds()), m_font(&g_font_console16) {
         if (target.format.bpp != 32)
             platform::fatal("gfx: only 32 bpp surfaces are supported");
     }

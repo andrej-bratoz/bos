@@ -1,6 +1,6 @@
 # Unit tests
 
-Kernel and `common/` code can be tested on Linux, without booting BinkOS:
+Kernel, `common/` and library (`user/libex`) code can be tested on Linux, without booting BinkOS:
 
     make test                       build and run all tests
     make test T=fat                 only the programs in test/fat
@@ -30,11 +30,40 @@ the tree:
     TEST_SOURCES := kernel/fs/kFat.cpp kernel/fs/kVfs.cpp kernel/fs/kRamDisk.cpp kernel/fs/kBlockCache.cpp
 
 Don't list `common/base/cstring.c`: the host's C library has those functions.
+Don't list headers either: only `.c` and `.cpp` files.
+
+A library from `user/libex` is named instead, like `APP_LIBS` in a program's
+`app.mk`; all its `.c` and `.cpp` files are compiled into the test (its
+`lib.mk` is not read):
+
+    # test/strutil/test.mk
+    TEST_LIBS := strutil
+
+Its headers are found as in programs, `#include <strutil/strutil.h>`. Two
+things differ from BinkOS:
+
+- **The C library is the host's.** Code that calls BinkOS itself (`bos.h`:
+  `spawn`, `file_info`, `get_event`...) doesn't link. Keep that in a separate
+  file of the library, or in the program, and test the rest.
+- **The tests are C++.** A C library's header needs `extern "C"` around its
+  declarations, or the link fails with `undefined reference`:
+
+      #ifdef __cplusplus
+      extern "C" {
+      #endif
+      ...
+      #ifdef __cplusplus
+      }
+      #endif
+
+A program in `user/apps` can't be linked into a test as a whole, because it has
+a `main` and so has the test runner. Move what you want to test into a library,
+or list the program's other files in `TEST_SOURCES`.
 
 ## Writing tests
 
     #include "test.h"
-    #include "fs/kFat.h"            // the kernel/, common/ and include/ paths work
+    #include "fs/kFat.h"            // the kernel/, common/, include/ and user/libex paths work
 
     TEST(rename_keeps_the_contents) {
         ...
@@ -47,6 +76,24 @@ Don't list `common/base/cstring.c`: the host's C library has those functions.
 Tests run in the order they are written, each on its own: don't let one depend
 on what another left behind. Kernel code often keeps global state (the VFS
 has one mount table), so set it up again in every test.
+
+## Debugging a test
+
+Every test folder is a Linux program, `_build/test/<folder>`, that runs its
+tests one after the other in one process; its argument is the `F=` filter.
+Each `TEST(name)` is a function `test_name`, so `break test_name` stops there.
+
+LeakSanitizer doesn't work under a debugger (ptrace), and `-O1` hides some
+variables, so build a debug version first:
+
+    make test DEBUG=1 T=fat                 -O0, no sanitizers, in _build/test-debug
+    gdb --args _build/test-debug/fat rename (or gf2, or any gdb front end)
+
+To keep AddressSanitizer while debugging, turn only the leak check off and
+stop where it reports an error:
+
+    ASAN_OPTIONS=detect_leaks=0 gdb --args _build/test/fat rename
+    (gdb) break __asan::ReportGenericError
 
 ## Fakes for the hardware
 

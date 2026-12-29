@@ -152,7 +152,9 @@ It has `append` `c_str` `length` `at` `+` `+=` `[]`. The kernel uses the same cl
 
 `malloc` `calloc` `realloc` `free` `exit` `abort` `atoi` `strtol` `abs` `rand` `srand`
 
-Also: `errno.h` (`errno` and the `E...` codes), `limits.h`, and from the compiler
+Also: `errno.h` (`errno` and the `E...` codes), `limits.h`, `assert.h` (`assert`, which
+prints the file, line and condition and ends the program with code 134; nothing with
+`NDEBUG`), and from the compiler
 `stdint.h`, `stddef.h`, `stdbool.h`, `stdarg.h`.
 
 ## Drawing: `gfx/Graphics.h` (C++ only)
@@ -166,7 +168,7 @@ The kernel's own drawing code, in namespace `gfx`.
 | `Surface` | Pixels that belong to someone else. `Surface::wrap(fb)` is the screen. |
 | `Bitmap` | Pixels of its own, for drawing off-screen. Check `valid()`, draw on `surface()`. |
 | `Graphics` | Draws on a `Surface`; see below. |
-| `Font` | `g_font_terminus16`, 8x16, is the only one and the default. It has Latin-1, Latin Extended-A (`č ć đ š ž ł ő …`), `€` and typographic punctuation; anything else is drawn as `�`. `has(code)` tells. |
+| `Font` | `g_font_console16`, 8x16, is the only one and the default. It has Latin-1, Latin Extended-A (`č ć đ š ž ł ő …`), `€` and typographic punctuation; anything else is drawn as `�`. `has(code)` tells. |
 
 `Graphics` has:
 

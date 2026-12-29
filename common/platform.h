@@ -9,7 +9,7 @@
 #define defer( code ) struct mangle_name_line(x) { mangle_name_line(x)::~mangle_name_line(x)() { [&](){ code };  } } mangle_name_line(x) mangle_name_line(__defer__);
 
 // What code in common/ needs from the side it is compiled into. Implemented in
-// kernel/lib/kPlatform.cpp and user/libcommon/platform.cpp.
+// kernel/lib/kPlatform.cpp and user/libcxx/platform.cpp.
 namespace platform {
     void* alloc_zeroed(size_t size);    // nullptr if there is no memory
     void  free(void* p);                // nullptr is fine

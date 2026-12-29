@@ -398,7 +398,7 @@ puts them on the screen.
 - **Input** goes the other way: the window manager sends key and mouse events,
   in window coordinates, to the window that has focus.
 
-**`gui.lib`** (`user/libs/gui`) hides the messages:
+**`gui.lib`** (`user/libex/gui`) hides the messages:
 
 ```c
 struct window* w = create_window(400, 300, "Hello");

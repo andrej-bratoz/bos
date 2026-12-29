@@ -42,7 +42,7 @@ APP_NAME    = hi                    # the program is hi.exe, not greet.exe
 APP_EXCLUDE = old.c tests/%         # don't compile these; % = anything
 APP_INCLUDE = . include             # search these folders for headers
 APP_FLAGS   = -O0 -DVERSION=2       # more compiler flags, for C and C++
-APP_LIBS    = strutil               # link with libraries from user/libs (see below)
+APP_LIBS    = strutil               # link with libraries from user/libex (see below)
 ```
 
 Files and folders are relative to the program's own folder. `APP_INCLUDE = .` lets a file
@@ -55,18 +55,22 @@ still has the program under its old name too, until you delete it there (`del gr
 
 ## Libraries
 
-Code that several programs use goes into a library: one folder in `user/libs/`, built like a
-program, but into a static library `_build/user/<name>.lib` instead of a `.exe`. Its name follows
-the same rules as a program's: `user/libs/nu.sql` becomes `nu.sql.lib`.
+Code that several programs use goes into a library: one folder in `user/libex/`, built like a
+program, but into a static library `_build/user/<name>.lib` instead of a `.exe`. These are the
+extra system libraries, next to `libc`: `sys.lib` (`user/libex/sys`: strings, lists, regular
+expressions, INI files) is the first. Include the parts you use:
+`<sys/util.h>` (automatic cleanup), `<sys/list.h>`, `<sys/utf8-string.h>`, `<sys/regex.h>`,
+`<sys/ini.h>`, and the third-party `<sys/ext/cvector.h>`. A library's name follows the same
+rules as a program's: `user/libex/nu.sql` becomes `nu.sql.lib`.
 
 ```
-user/libs/strutil/strutil.h       declarations; use extern "C" if C programs should call C++ code
-user/libs/strutil/trim.c          every .c, .cpp and .S is compiled into strutil.lib
+user/libex/strutil/strutil.h       declarations; use extern "C" if C programs should call C++ code
+user/libex/strutil/trim.c          every .c, .cpp and .S is compiled into strutil.lib
 user/apps/greet/app.mk            APP_LIBS = strutil
 user/apps/greet/main.c            #include <strutil/strutil.h>
 ```
 
-- **Headers** are found as `<folder/file.h>`, for every library and program: `user/libs` is on the
+- **Headers** are found as `<folder/file.h>`, for every library and program: `user/libex` is on the
   include path. Inside the library, `"file.h"` works too.
 - **`APP_LIBS`** in a program's `app.mk` lists the libraries it links with, by name. Only the parts
   of a library a program uses end up in it. A library that uses another one is fine, but the
@@ -119,7 +123,7 @@ The complete list of functions is in [API.md](API.md). In short:
 |---|---|
 | `stdio.h` | `printf` family (with `%f`), `puts`, `putchar`, `fopen`/`fread`/`fgets`/`fgetc`, `fwrite`/`fputs`/`fflush`, `remove`, `getchar`, `perror` |
 | `stdlib.h` | `malloc` family, `exit`, `atoi`, `strtol`, `rand` |
-| `string.h`, `ctype.h`, `errno.h`, `limits.h` | the usual basics |
+| `string.h`, `ctype.h`, `errno.h`, `limits.h`, `assert.h` | the usual basics |
 | `unistd.h` | raw `read`, `write`, `open`, `close`, `unlink`, `sbrk` |
 | `time.h` | `time`, `localtime`, `mktime`, `strftime` |
 | `fcntl.h`, `sys/stat.h` | flags for `open` (`O_CREAT`, ...), `mkdir`, `stat` |

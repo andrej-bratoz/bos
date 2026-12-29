@@ -45,3 +45,21 @@ To keep the old disk, copy it first: `cp hdd.img backup.img`. Copy it back to re
 - [docs/LEARNING.md](docs/LEARNING.md): how the code works, and what to read about it
 - [docs/TESTING.md](docs/TESTING.md): unit tests, run on Linux with `make test`
 - [docs/FILESYSTEMS.md](docs/FILESYSTEMS.md): how files reach a filesystem driver, and how to add one
+
+## License
+
+BinkOS is under the [MIT License](LICENSE): use, change and share it freely, as long as
+the copyright notice stays with it. That covers everything except the code from others below.
+
+## Code from others
+
+Each of these keeps its own license, in a file next to it:
+
+| What | Where | License |
+|---|---|---|
+| [Limine](https://github.com/limine-bootloader/limine), the bootloader | `boot/limine/` | BSD 2-clause: `boot/limine/LICENSE` |
+| Limine's protocol header | `kernel/boot/limine.h` | 0BSD, stated at its top |
+| [Terminus Font](https://terminus-font.sourceforge.net/): the console font is a subset of it, so it is called `g_font_console16`, not Terminus (the license reserves that name) | `common/gfx/fonts/` | SIL Open Font License 1.1: `common/gfx/fonts/LICENSE-TerminusFont.txt` |
+| [c-vector](https://github.com/eteran/c-vector), a growable array | `user/libex/sys/ext/cvector.h` | MIT: `user/libex/sys/ext/licenses/LICENSE-cvector.txt` |
+
+When you add more, put its license file beside it and a line here.

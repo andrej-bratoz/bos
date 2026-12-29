@@ -1,5 +1,5 @@
 # Builds every folder in user/apps into $(BUILD_DIR)/user/<name>.exe, and every
-# folder in user/libs into $(BUILD_DIR)/user/<name>.lib, a static library.
+# folder in user/libex into $(BUILD_DIR)/user/<name>.lib, a static library.
 # The name is that of the folder, unless its app.mk or lib.mk gives another one.
 # Invoked from the top-level Makefile, which exports CC, CXX, ROOT_DIR, BUILD_DIR.
 
@@ -13,7 +13,7 @@ GCC_INCLUDE := $(shell $(CC) -print-file-name=include)
 
 COMMON_FLAGS = -ffreestanding -nostdinc -fno-stack-protector -fcf-protection=none \
                -fno-PIC -fno-PIE -m64 -march=x86-64 -O2 -g -Wall -Wextra -MMD -MP \
-               -I$(CURDIR)/libc/include -I$(CURDIR)/libs -I$(ROOT_DIR)/common -I$(ROOT_DIR)/include \
+               -I$(CURDIR)/libc/include -I$(CURDIR)/libex -I$(ROOT_DIR)/common -I$(ROOT_DIR)/include \
                -isystem $(GCC_INCLUDE)
 CFLAGS   = -std=gnu11 $(COMMON_FLAGS)
 CXXFLAGS = -std=c++20 $(COMMON_FLAGS) -fno-exceptions -fno-rtti \
@@ -26,7 +26,7 @@ LIBC_SRCS := $(wildcard crt/*.S libc/*.c libc/*.cpp)
 LIBC_OBJS := $(LIBC_SRCS:%=$(OBJ)/%.o)
 # Code shared with the kernel, compiled here with the user flags. An archive, so
 # only programs that draw get the graphics code and the font.
-COMMON_SRCS := $(shell cd $(ROOT_DIR) && find common -name '*.c' -o -name '*.cpp') $(wildcard libcommon/*.cpp)
+COMMON_SRCS := $(shell cd $(ROOT_DIR) && find common -name '*.c' -o -name '*.cpp') $(wildcard libcxx/*.cpp)
 COMMON_OBJS := $(COMMON_SRCS:%=$(OBJ)/%.o)
 COMMON_LIB  := $(OBJ)/common.lib
 # Stop gcc from compiling e.g. the loop inside strlen() into a call to strlen().
@@ -40,9 +40,9 @@ check_names = $(foreach f,$($(1)_FOLDERS),\
     $(if $(word 2,$(filter $($(2)_$(f)_NAME),$($(1)_NAMES))),\
         $(error user/$(3)/$(f): there is another one called $($(2)_$(f)_NAME))))
 $(call check_names,APP,app,apps)
-$(call check_names,LIB,lib,libs)
+$(call check_names,LIB,lib,libex)
 $(foreach f,$(APP_FOLDERS),$(foreach l,$(app_$(f)_LIBS),$(if $(filter $(l),$(LIB_NAMES)),,\
-    $(error user/apps/$(f)/app.mk: there is no library $(l) in user/libs))))
+    $(error user/apps/$(f)/app.mk: there is no library $(l) in user/libex))))
 
 lower = $(shell echo '$(1)' | tr A-Z a-z)
 
@@ -51,7 +51,7 @@ lower = $(shell echo '$(1)' | tr A-Z a-z)
 all:
 
 # Sources, flags and settings stamp of one program or library.
-# $(1) = apps or libs, $(2) = app or lib, $(3) = folder. Sets $(2)_$(3)_OBJS and _STAMP.
+# $(1) = apps or libex, $(2) = app or lib, $(3) = folder. Sets $(2)_$(3)_OBJS and _STAMP.
 define SOURCE_RULES
 $(2)_$(3)_SRCS  := $$(shell find $(1)/$(3) -name '*.c' -o -name '*.cpp' -o -name '*.S')
 $(2)_$(3)_SRCS  := $$(sort $$(filter-out $$($(2)_$(3)_EXCLUDE:%=$(1)/$(3)/%),$$($(2)_$(3)_SRCS)))
@@ -77,7 +77,7 @@ endef
 
 # A library: its objects in an archive. $(1) = folder.
 define LIB_RULES
-$(call SOURCE_RULES,libs,lib,$(1))
+$(call SOURCE_RULES,libex,lib,$(1))
 $(OUT)/$(lib_$(1)_NAME).lib: $$(lib_$(1)_OBJS) $$(lib_$(1)_STAMP) Makefile
 	@mkdir -p $$(dir $$@)
 	rm -f $$@
@@ -87,7 +87,7 @@ endef
 $(foreach f,$(LIB_FOLDERS),$(eval $(call LIB_RULES,$(f))))
 
 # A program: link with debug info, then strip for the disk. $(1) = folder, $(2) = name in lower case.
-# The libraries form a group with libcommon, so they may use each other in any order.
+# The libraries form a group with libcxx, so they may use each other in any order.
 define APP_RULES
 $(call SOURCE_RULES,apps,app,$(1))
 app_$(1)_LIBFILES := $$(app_$(1)_LIBS:%=$(OUT)/%.lib)

@@ -62,7 +62,7 @@ TEST(the_font_has_every_character_of_every_layout) {
         for (int p = 0; p < kPositions; p++)
             for (int layer = 0; layer < 4; layer++) {
                 uint32_t c = k.lookup(p, layer & 1, layer & 2, false);
-                if (c && !gfx::g_font_terminus16.has(c)) {
+                if (c && !gfx::g_font_console16.has(c)) {
                     printf("    layout %s: no glyph for U+%04X\n", kLayouts[i]->name, c);
                     CHECK(false);
                 }

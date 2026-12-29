@@ -52,6 +52,7 @@ namespace platform {
     bool EnsurePath(const kstd::string& path) {
         kstd::string current_path = path;
         kstd::string last_created_path("");
+
         for(int i = 0; i < current_path.length(); i++) {
             if(current_path.at(i) != '/') {
                 current_path.append(current_path.at(i));
@@ -61,6 +62,7 @@ namespace platform {
                 last_created_path = current_path;
             }
         }
+
         if(last_created_path != current_path && last_created_path.length()) {
             return make_path(path.c_str()) == 0;
         }

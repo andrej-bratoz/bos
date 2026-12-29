@@ -3,11 +3,11 @@
 # Makefile and by user/Makefile.
 #
 # For each folder <f> in user/apps:  app_<f>_NAME, _EXCLUDE, _INCLUDE, _FLAGS, _LIBS.
-# For each folder <f> in user/libs:  lib_<f>_NAME, _EXCLUDE, _INCLUDE, _FLAGS.
+# For each folder <f> in user/libex:  lib_<f>_NAME, _EXCLUDE, _INCLUDE, _FLAGS.
 # Names are in lower case: setup for setup.exe, gui for gui.lib.
 
 APP_FOLDERS := $(notdir $(patsubst %/,%,$(wildcard $(ROOT_DIR)/user/apps/*/)))
-LIB_FOLDERS := $(notdir $(patsubst %/,%,$(wildcard $(ROOT_DIR)/user/libs/*/)))
+LIB_FOLDERS := $(notdir $(patsubst %/,%,$(wildcard $(ROOT_DIR)/user/libex/*/)))
 
 to_lower = $(shell echo '$(strip $(1))' | tr A-Z a-z)
 
@@ -31,7 +31,7 @@ LIB_NAME    :=
 LIB_EXCLUDE :=
 LIB_INCLUDE :=
 LIB_FLAGS   :=
--include $(ROOT_DIR)/user/libs/$(1)/lib.mk
+-include $(ROOT_DIR)/user/libex/$(1)/lib.mk
 lib_$(1)_NAME    := $$(call to_lower,$$(or $$(strip $$(LIB_NAME)),$(1)))
 lib_$(1)_EXCLUDE := $$(LIB_EXCLUDE)
 lib_$(1)_INCLUDE := $$(LIB_INCLUDE)

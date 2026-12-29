@@ -16,7 +16,7 @@ DISK       := $(BUILD_DIR)/disk.img
 DISK_MB    := 16
 
 # user/apps/hello/ -> _build/user/hello.exe, unless its app.mk gives another name;
-# user/libs/gui/ -> _build/user/gui.lib, unless its lib.mk does
+# user/libex/gui/ -> _build/user/gui.lib, unless its lib.mk does
 include user/apps.mk
 APPS       := $(APP_NAMES:%=$(BUILD_DIR)/user/%.exe)
 LIBS       := $(LIB_NAMES:%=$(BUILD_DIR)/user/%.lib)

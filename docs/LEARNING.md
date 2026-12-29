@@ -555,8 +555,9 @@ each row, compute where the left and right edges cross it, and fill between.
 The long edge (top → bottom) is one side. The other side switches from the
 top→middle edge to the middle→bottom edge halfway down.
 
-**Bitmap fonts.** Each character is a small grid of bits: Terminus 8x16 is 16
-bytes per glyph, one byte per row, most significant bit = leftmost pixel.
+**Bitmap fonts.** Each character is a small grid of bits: the console font, 8x16 and
+made from Terminus, is 16 bytes per glyph, one byte per row, most significant bit =
+leftmost pixel.
 `tools/psf2cpp.py` converts Linux console fonts (PSF format) into a C++
 array, using each font's Unicode table. The first 256 glyphs are U+0000-U+00FF
 (Latin-1), so those are found by their number; the rest (`č`, `€`, `…`) follow
@@ -578,7 +579,7 @@ console font has every European letter, so it takes glyphs from several.
 - Draw directly to `fb.surface()` instead of the back buffer. Do you see it build up?
 - Call `g.set_clip()` with a small rect before `draw_demo` draws everything, and watch it get cut.
 - Draw a line with Bresenham on paper (from (0,0) to (7,3)), tracking the error term by hand. It clicks after one try.
-- Generate a bold font: `tools/psf2cpp.py g_font_terminus16 /usr/share/consolefonts/{Lat15,Uni2,Vietnamese}-TerminusBold16.psf.gz > common/gfx/fonts/FontTerminus16.cpp`
+- Generate a bold font: `tools/psf2cpp.py g_font_console16 /usr/share/consolefonts/{Lat15,Uni2,Vietnamese}-TerminusBold16.psf.gz > common/gfx/fonts/FontConsole16.cpp`
 
 ### Further reading
 - Wikipedia: **"Bresenham's line algorithm"**, **"Midpoint circle algorithm"**

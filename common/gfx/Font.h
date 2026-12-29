@@ -45,5 +45,5 @@ namespace gfx {
         }
     };
 
-    extern const Font g_font_terminus16;   // 8x16
+    extern const Font g_font_console16;    // 8x16, based on Terminus Font (see fonts/)
 }
