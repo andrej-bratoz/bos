@@ -1,6 +1,7 @@
 # BinkOS
 
 A small x86_64 operating system: boots to a text prompt, and runs programs in ring 3.
+C, assembly, questionable life choices, and plenty of pair-programming from Claude Code.
 
 ## Running it
 
@@ -63,3 +64,6 @@ Each of these keeps its own license, in a file next to it:
 | [c-vector](https://github.com/eteran/c-vector), a growable array | `user/libex/sys/ext/cvector.h` | MIT: `user/libex/sys/ext/licenses/LICENSE-cvector.txt` |
 
 When you add more, put its license file beside it and a line here.
+
+## AI Assistance
+This hobby OS was built with a lot of help from Claude Code. While it won't be shipping to any devices this century, Claude proved to be a great pair-programming companion for tackling low-level headaches - with a human still steering the ship and debugging the crashes.

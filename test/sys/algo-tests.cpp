@@ -205,3 +205,8 @@ TEST(BOS_Algo__BinarySearch_9) {
         CHECK(fund == NULL);
     }
 }
+
+TEST(BOS_Algo__Hash_Key_FNV1A64) {
+    CHECK_EQ(BOS_HashKey("hello", BOS_HASH_ALGO_FNV1A64_Enum::BOS_HASH_ALGO_FNV1A64), (BOS_u64)0xa430d84680aabd0b);
+    CHECK_EQ(BOS_HashKey("Hello world, how is it?", BOS_HASH_ALGO_FNV1A64_Enum::BOS_HASH_ALGO_FNV1A64), (BOS_u64)0x1c0a248b2d8f7a47);
+}

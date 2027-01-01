@@ -1,6 +1,7 @@
 // Tests of the BOS_AUTO_... macros, which cleanup_helpers.c uses in C.
 #include "test.h"
 #include <sys/utf8-string.h>
+#include <sys/util.h>
 
 extern "C" {
     int             cleanup_frees_a_list_at_the_end_of_its_block(void);
@@ -31,4 +32,18 @@ TEST(BOS_Util__take_keeps_the_object) {
 
 TEST(BOS_Util__auto_close_file) {
     CHECK(cleanup_closes_a_file());
+}
+
+TEST(BOS_Util__bos_types_expected_size) {
+    CHECK(sizeof(BOS_u8) == 1);
+    CHECK(sizeof(BOS_i8) == 1);
+
+    CHECK(sizeof(BOS_u16) == 2);
+    CHECK(sizeof(BOS_i16) == 2);
+
+    CHECK(sizeof(BOS_u32) == 4);
+    CHECK(sizeof(BOS_i32) == 4);
+
+    CHECK(sizeof(BOS_u64) == 8);
+    CHECK(sizeof(BOS_i64) == 8);
 }

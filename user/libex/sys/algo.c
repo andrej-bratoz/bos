@@ -17,3 +17,25 @@ void* BOS_BinarySearch(void* array, void* item, BOS_u32 item_count, size_t item_
     } 
     return NULL;
 }
+
+static BOS_u64 BOS_HashKey_FNV1A64(const char* key) {
+    const BOS_u64 FNV_OFFSET  = 14695981039346656037UL;
+    const BOS_u64 FNV_PRIME  = 1099511628211UL;
+    BOS_u64 hash = FNV_OFFSET;
+    for (const char* p = key; *p; p++) {
+        hash ^= (BOS_u64)(unsigned char)(*p);
+        hash *= FNV_PRIME;
+    }
+    return hash;
+}
+
+BOS_u64 BOS_HashKey(const char* key, BOS_HASH_ALGO algo) {
+    switch (algo)
+    {
+    case BOS_HASH_ALGO_FNV1A64:
+        return BOS_HashKey_FNV1A64(key);
+    
+    default:
+        return 0;
+    }
+}
